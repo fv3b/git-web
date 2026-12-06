@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""git-web: local web Git workbench.
+
+Run: python tools/git-web/server.py [--port 8777]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import git_ops  # noqa: E402
+from paths import ApiError, resolve_repo, run_git_text  # noqa: E402
+
+WEB_ROOT = HERE / "web"
+APP_NAME = "git-web"
+
+
+def _json_bytes(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+
+
+def _repo_from(data: dict, query: dict) -> Path:
+    raw = data.get("repo") or (query.get("repo") or [None])[0]
+    return resolve_repo(raw)
+
+
+def _split_path(path: str) -> tuple[str, dict]:
+    parsed = urlparse(path)
+    return parsed.path, parse_qs(parsed.query, keep_blank_values=True)
+
+
+def _read_body(handler: BaseHTTPRequestHandler) -> dict:
+    length = int(handler.headers.get("Content-Length") or 0)
+    if length <= 0:
+        return {}
+    if length > 20 * 1024 * 1024:
+        raise ApiError(413, "body_too_large", "请求体太大")
+    raw = handler.rfile.read(length)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ApiError(400, "bad_json", "请求体不是合法 JSON") from exc
+    if not isinstance(data, dict):
+        raise ApiError(400, "bad_json", "请求体必须是对象")
+    return data
+
+
+def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, dict]:
+    if path == "/api/health":
+        return 200, {"ok": True, "app": APP_NAME}
+    if path == "/api/repo" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.repo_info(repo)}
+    if path == "/api/tree" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, "files": git_ops.tree(repo)}
+    if path == "/api/status" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.status(repo)}
+    if path == "/api/file" and method == "GET":
+        repo = _repo_from(data, query)
+        rel = (query.get("path") or [None])[0]
+        return 200, {"ok": True, **git_ops.read_file(repo, rel)}
+    if path == "/api/save" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.save_file(repo, data.get("path"), data.get("text", ""))}
+    if path == "/api/stage" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stage_paths(repo, data.get("paths") or [], data.get("mode", "stage"))}
+    if path == "/api/stat" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stat_docs(repo, data.get("docs") or [])}
+    if path == "/api/baselines" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, "baselines": git_ops.baselines(repo, data.get("docs") or [])}
+    if path == "/api/file-create" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.create_file(repo, data.get("path"), data.get("text", ""))}
+    if path == "/api/file-delete" and method == "POST":
+        repo = _repo_from(data, query)
+        if not data.get("confirm"):
+            raise ApiError(400, "confirm_required", "删除文件需要确认")
+        return 200, {"ok": True, **git_ops.delete_file(repo, data.get("path"))}
+    if path == "/api/file-rename" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.rename_file(repo, data.get("old"), data.get("new"))}
+    if path == "/api/refs" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.refs(repo)}
+    if path == "/api/git-block" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.git_block(
+            repo, data.get("path"), data.get("action"), data.get("from_line"),
+            data.get("to_line"), data.get("n_lines"), data.get("text", ""),
+        )}
+    if path == "/api/commit" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.commit(repo, data.get("message", ""))}
+    if path == "/api/push" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.push(repo, data.get("remote") or "origin", data.get("branch"))}
+    if path == "/api/pull" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.pull(repo, data.get("remote") or "origin", data.get("branch"))}
+    if path == "/api/fetch" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.fetch(repo, data.get("remote") or "origin")}
+    if path == "/api/branches" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.branches(repo)}
+    if path == "/api/checkout" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.checkout(repo, data.get("branch"))}
+    if path == "/api/branch" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.create_branch(repo, data.get("name"), data.get("at"))}
+    if path == "/api/merge" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.merge(repo, data.get("branch"))}
+    if path == "/api/merge-abort" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.merge_abort(repo)}
+    if path == "/api/reset" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.reset(
+            repo, data.get("commit"), data.get("mode"), bool(data.get("confirm")),
+        )}
+    if path == "/api/tag" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.create_tag(repo, data.get("name"), data.get("commit"))}
+    if path == "/api/log" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.log(
+            repo,
+            skip=int((query.get("skip") or ["0"])[0]),
+            limit=int((query.get("limit") or ["50"])[0]),
+            q=(query.get("q") or [""])[0],
+            branch=(query.get("branch") or [""])[0],
+            path=(query.get("path") or [""])[0],
+        )}
+    if path == "/api/commit" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.commit_detail(repo, (query.get("hash") or [""])[0])}
+    if path == "/api/commit-diff" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.commit_diff(
+            repo, (query.get("hash") or [""])[0], (query.get("path") or [""])[0],
+        )}
+    raise ApiError(404, "not_found", f"没有这个接口：{method} {path}")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "git-web/0.1"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[git-web] " + (fmt % args) + "\n")
+
+    def _send(self, status: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status: int, obj: dict):
+        self._send(status, _json_bytes(obj))
+
+    def _send_error(self, exc: ApiError):
+        self._send_json(exc.status, {"ok": False, "code": exc.code, "error": exc.message})
+
+    def _serve_static(self, path: str) -> bool:
+        if path == "/":
+            target = WEB_ROOT / "index.html"
+        elif path.startswith("/web/"):
+            target = WEB_ROOT / unquote(path[len("/web/"):])
+        elif path.startswith("/vendor/"):
+            target = WEB_ROOT / "vendor" / unquote(path[len("/vendor/"):])
+        else:
+            return False
+        try:
+            target = target.resolve()
+            target.relative_to(WEB_ROOT.resolve())
+        except (OSError, ValueError):
+            self._send_json(400, {"ok": False, "code": "bad_path", "error": "静态路径越界"})
+            return True
+        if not target.exists() or not target.is_file():
+            self._send_json(404, {"ok": False, "code": "not_found", "error": "文件不存在"})
+            return True
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".png": "image/png",
+            ".svg": "image/svg+xml",
+            ".ico": "image/x-icon",
+        }.get(target.suffix.lower(), "application/octet-stream")
+        self._send(200, target.read_bytes(), ctype)
+        return True
+
+    def do_GET(self):
+        path, query = _split_path(self.path)
+        try:
+            if path.startswith("/api/"):
+                status, payload = api_dispatch("GET", path, query, {})
+                self._send_json(status, payload)
+                return
+            if self._serve_static(path):
+                return
+            self._send_json(404, {"ok": False, "code": "not_found", "error": "没有这个页面"})
+        except ApiError as exc:
+            self._send_error(exc)
+        except Exception:
+            traceback.print_exc()
+            self._send_json(500, {"ok": False, "code": "internal", "error": "服务内部错误"})
+
+    def do_POST(self):
+        path, query = _split_path(self.path)
+        try:
+            if not path.startswith("/api/"):
+                self._send_json(404, {"ok": False, "code": "not_found", "error": "没有这个接口"})
+                return
+            data = _read_body(self)
+            status, payload = api_dispatch("POST", path, query, data)
+            self._send_json(status, payload)
+        except ApiError as exc:
+            self._send_error(exc)
+        except Exception:
+            traceback.print_exc()
+            self._send_json(500, {"ok": False, "code": "internal", "error": "服务内部错误"})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="git-web local Git workbench")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("GIT_WEB_PORT", "8777")))
+    args = parser.parse_args()
+    try:
+        httpd = Server(("127.0.0.1", args.port), Handler)
+    except OSError as exc:
+        print(f"git-web: 端口 {args.port} 无法监听：{exc}", file=sys.stderr)
+        return 1
+    print(f"git-web: http://127.0.0.1:{args.port}/", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
