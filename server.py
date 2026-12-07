@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import commit_message  # noqa: E402
 import git_ops  # noqa: E402
 from paths import ApiError, resolve_repo, run_git_text  # noqa: E402
 
@@ -112,6 +113,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/commit" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.commit(repo, data.get("message", ""))}
+    if path == "/api/commit-message" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **commit_message.generate(repo)}
     if path == "/api/push" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.push(repo, data.get("remote") or "origin", data.get("branch"))}

@@ -1,12 +1,17 @@
-/* SourceTree-style hunk list: read-only diff blocks with line selection. */
+/* SourceTree-style hunk list: one selectable hunk at a time, row-level actions. */
 (function () {
   "use strict";
   const esc = window.esc;
-
+  const WRAP_KEY = "git-web.hunkWrap";
+  const WRAP_EVENT = "git-web:hunk-wrap";
   const MODE_LABEL = { stage: "未暂存", unstage: "已暂存", readonly: "提交差异" };
 
-  function rowText(rows) {
-    return rows.map((r) => (r.type === "del" ? "-" : r.type === "ins" ? "+" : " ") + r.text).join("\n");
+  function wrapEnabled() {
+    try { return localStorage.getItem(WRAP_KEY) !== "0"; } catch (e) { return true; }
+  }
+  function saveWrap(on) {
+    try { localStorage.setItem(WRAP_KEY, on ? "1" : "0"); } catch (e) {}
+    window.dispatchEvent(new CustomEvent(WRAP_EVENT, { detail: on }));
   }
 
   function changedRows(hunk) {
@@ -24,16 +29,28 @@
     return { oldLines: [...oldLines], newLines: [...newLines] };
   }
 
+  function codeHtml(row) {
+    if (Array.isArray(row.segments)) {
+      const cls = row.type === "del" ? "frag-del" : "frag-add";
+      return row.segments.map((s) =>
+        `<span${s.changed ? ` class="${cls}"` : ""}>${esc(s.text)}</span>`
+      ).join("");
+    }
+    return esc(row.text);
+  }
+
   function mount(host, groups, options) {
     const opts = options || {};
     const state = {
       selected: new Set(),
       anchor: null,
+      activeHunk: null,
       dragging: false,
       dragBase: null,
-      busy: false,
+      wrap: wrapEnabled(),
     };
     const rowsIndex = new Map();
+    let hunkActions = new Map();
 
     host.innerHTML = `<div class="hunks-view">
       <div class="hunks-toolbar" id="hunks-toolbar"></div>
@@ -42,9 +59,7 @@
     const toolbar = host.querySelector("#hunks-toolbar");
     const scroll = host.querySelector("#hunks-scroll");
 
-    function keyFor(group, hunk, row) {
-      return `${group}:${hunk}:${row}`;
-    }
+    const hunkKey = (gi, hi) => `${gi}:${hi}`;
 
     function indexRows() {
       rowsIndex.clear();
@@ -57,31 +72,53 @@
           type: el.getAttribute("data-type"),
         });
       });
-    }
-
-    function actsForMode(mode) {
-      if (mode === "stage") return [
-        ["stage", "暂存"], ["discard", "丢弃"],
-      ];
-      if (mode === "unstage") return [["unstage", "取消暂存"]];
-      return [];
+      hunkActions = new Map();
+      scroll.querySelectorAll(".hunk-actions").forEach((el) => {
+        hunkActions.set(el.getAttribute("data-hunk-key"), el);
+      });
     }
 
     function renderToolbar() {
-      const modes = new Set(groups.map((g) => g.mode));
-      const hasStage = modes.has("stage");
-      const hasUnstage = modes.has("unstage");
-      const hasReadonly = modes.has("readonly") || (!hasStage && !hasUnstage);
-      const selectedCount = countSelectedChanged();
       toolbar.innerHTML = `
         <span class="hunks-summary">${groups.length} 个文件 · ${groups.reduce((n, g) => n + (g.hunks || []).length, 0)} 处改动</span>
         <span class="sp"></span>
-        ${selectedCount ? `<span class="hint" id="hunks-sel-count">已选 ${selectedCount} 行</span>` : ""}
-        ${hasStage ? `<button class="btn tiny" data-tool="stage"${selectedCount ? "" : " disabled"}>暂存选中行</button>
-        <button class="btn tiny danger" data-tool="discard"${selectedCount ? "" : " disabled"}>丢弃选中行</button>` : ""}
-        ${hasUnstage ? `<button class="btn tiny" data-tool="unstage"${selectedCount ? "" : " disabled"}>取消暂存选中行</button>` : ""}
-        ${hasReadonly ? `<button class="btn tiny" data-tool="copy"${selectedCount ? "" : " disabled"}>复制选中行</button>` : ""}
-        <button class="btn tiny" data-tool="clear"${selectedCount ? "" : " disabled"}>清空选择</button>`;
+        <label class="hunk-wrap-toggle" title="所有改动块共用这个设置">
+          <input type="checkbox" id="hunks-wrap"${state.wrap ? " checked" : ""}> 自动换行
+        </label>`;
+      const box = toolbar.querySelector("#hunks-wrap");
+      if (box) {
+        box.onchange = () => {
+          state.wrap = box.checked;
+          applyWrap();
+          saveWrap(state.wrap);
+        };
+      }
+    }
+
+    function applyWrap() {
+      scroll.classList.toggle("wrap", state.wrap);
+      scroll.classList.toggle("no-wrap", !state.wrap);
+      const box = toolbar.querySelector("#hunks-wrap");
+      if (box && box.checked !== state.wrap) box.checked = state.wrap;
+    }
+
+    function actionsHtml(gi, hi) {
+      const g = groups[gi];
+      const h = g && (g.hunks || [])[hi];
+      if (!g || !h || g.mode === "readonly") return "";
+      const selected = selectedRowsInHunk(gi, hi).length > 0;
+      if (g.mode === "stage") {
+        return `<button class="btn tiny" data-hunk-act="stage" data-group="${gi}" data-hunk="${hi}">${selected ? "暂存行" : "暂存区块"}</button>
+          <button class="btn tiny danger" data-hunk-act="discard" data-group="${gi}" data-hunk="${hi}">${selected ? "丢弃行" : "丢弃区块"}</button>`;
+      }
+      return `<button class="btn tiny" data-hunk-act="unstage" data-group="${gi}" data-hunk="${hi}">${selected ? "取消暂存行" : "取消暂存区块"}</button>`;
+    }
+
+    function refreshActions() {
+      for (const [key, el] of hunkActions) {
+        const [gi, hi] = key.split(":").map(Number);
+        el.innerHTML = actionsHtml(gi, hi);
+      }
     }
 
     function render() {
@@ -96,9 +133,6 @@
             <span class="hunk-mode ${mode}">${MODE_LABEL[mode] || ""}</span>
             <span class="sp"></span>
             ${g.binary ? "" : `<span class="hint">${hunks.length} 处</span>`}
-            ${actsForMode(mode).map(([act, label]) =>
-              `<button class="btn tiny${act === "discard" ? " danger" : ""}" data-group-act="${act}" data-group="${gi}">${label}文件</button>`
-            ).join("")}
           </div>`);
         if (g.binary) {
           parts.push(`<div class="hunk-empty hint pad-sm">二进制文件，无法显示文本差异</div>`);
@@ -106,23 +140,22 @@
           parts.push(`<div class="hunk-empty hint pad-sm">没有可显示的改动</div>`);
         } else {
           hunks.forEach((h, hi) => {
-            parts.push(`<div class="hunk" data-group="${gi}" data-hunk="${hi}">
+            const key = hunkKey(gi, hi);
+            parts.push(`<div class="hunk" data-hunk-key="${key}">
               <div class="hunk-head">
                 <span class="hunk-range">${esc(h.header || "")}</span>
                 <span class="sp"></span>
-                ${actsForMode(mode).map(([act, label]) =>
-                  `<button class="btn tiny${act === "discard" ? " danger" : ""}" data-hunk-act="${act}" data-group="${gi}" data-hunk="${hi}">${label}此块</button>`
-                ).join("")}
+                <span class="hunk-actions" data-hunk-key="${key}"></span>
               </div>
               <div class="hunk-rows">`);
             (h.rows || []).forEach((r, ri) => {
-              const key = keyFor(gi, hi, ri);
+              const rowKey = `${key}:${ri}`;
               const cls = r.type === "del" ? "del" : r.type === "ins" ? "ins" : "same";
-              parts.push(`<div class="hunk-row ${cls}" data-row="${key}" data-group="${gi}" data-hunk="${hi}" data-row-index="${ri}" data-type="${r.type}">
+              parts.push(`<div class="hunk-row ${cls}" data-row="${rowKey}" data-group="${gi}" data-hunk="${hi}" data-row-index="${ri}" data-type="${r.type}">
                 <span class="ln old">${r.old == null ? "" : r.old}</span>
                 <span class="ln new">${r.new == null ? "" : r.new}</span>
                 <span class="sign">${r.type === "del" ? "−" : r.type === "ins" ? "+" : " "}</span>
-                <span class="code">${esc(r.text)}</span>
+                <span class="code">${codeHtml(r)}</span>
               </div>`);
             });
             parts.push(`</div></div>`);
@@ -132,54 +165,34 @@
       });
       scroll.innerHTML = parts.join("");
       indexRows();
+      refreshActions();
       applySelection();
+      applyWrap();
     }
 
-    function selectedRows() {
-      const out = new Map();
+    function selectedRowsInHunk(gi, hi) {
+      const out = [];
       for (const key of state.selected) {
         const info = rowsIndex.get(key);
-        if (!info) continue;
-        const g = groups[info.group];
-        if (!g || g.mode === "readonly") continue;
-        const h = (g.hunks || [])[info.hunk];
+        if (!info || info.group !== gi || info.hunk !== hi) continue;
+        const g = groups[gi];
+        const h = g && (g.hunks || [])[hi];
         const r = h && (h.rows || [])[info.row];
-        if (!r || r.type === "equal") continue;
-        if (!out.has(info.group)) out.set(info.group, []);
-        out.get(info.group).push(r);
+        if (r && r.type !== "equal") out.push(r);
       }
       return out;
-    }
-
-    function countSelectedChanged() {
-      let n = 0;
-      for (const key of state.selected) {
-        const info = rowsIndex.get(key);
-        if (info && info.type !== "equal") n++;
-      }
-      return n;
     }
 
     function applySelection() {
       for (const [key, info] of rowsIndex) {
         info.el.classList.toggle("on", state.selected.has(key));
       }
-      const count = countSelectedChanged();
-      const label = toolbar.querySelector("#hunks-sel-count");
-      if (label) label.textContent = count ? `已选 ${count} 行` : "";
-      else if (count) renderToolbar();
-      toolbar.querySelectorAll("[data-tool]").forEach((b) => {
-        if (b.getAttribute("data-tool") === "clear") b.disabled = !state.selected.size;
-        else b.disabled = !count;
-      });
-    }
-
-    function rowIndexInHunk(el) {
-      return Number(el.getAttribute("data-row-index"));
+      refreshActions();
     }
 
     function rangeSelect(fromEl, toEl) {
       if (fromEl.getAttribute("data-hunk") !== toEl.getAttribute("data-hunk")) return;
+      if (fromEl.getAttribute("data-group") !== toEl.getAttribute("data-group")) return;
       const hunkEl = fromEl.closest(".hunk");
       const rows = [...hunkEl.querySelectorAll(".hunk-row")];
       const a = rows.indexOf(fromEl);
@@ -187,6 +200,7 @@
       if (a < 0 || b < 0) return;
       const [lo, hi] = a <= b ? [a, b] : [b, a];
       for (let i = lo; i <= hi; i++) {
+        if (rows[i].getAttribute("data-type") === "equal") continue;
         const key = rows[i].getAttribute("data-row");
         if (key) state.selected.add(key);
       }
@@ -197,11 +211,18 @@
       if (!el || e.button !== 0) return;
       if (e.target.closest("button")) return;
       e.preventDefault();
+      if (el.getAttribute("data-type") === "equal") return;
       const key = el.getAttribute("data-row");
+      const gi = Number(el.getAttribute("data-group"));
+      const hi = Number(el.getAttribute("data-hunk"));
+      const hk = hunkKey(gi, hi);
       const ctrl = e.ctrlKey || e.metaKey;
-      state.dragging = true;
-      state.dragBase = new Set(state.selected);
-      if (e.shiftKey && state.anchor) {
+      if (state.activeHunk !== hk) {
+        state.selected.clear();
+        state.activeHunk = hk;
+        state.anchor = key;
+        state.selected.add(key);
+      } else if (e.shiftKey && state.anchor) {
         const anchorEl = rowsIndex.get(state.anchor)?.el;
         if (anchorEl) rangeSelect(anchorEl, el);
       } else if (ctrl) {
@@ -213,6 +234,12 @@
         state.selected.add(key);
         state.anchor = key;
       }
+      if (!state.selected.size) {
+        state.activeHunk = null;
+        state.anchor = null;
+      }
+      state.dragging = true;
+      state.dragBase = new Set(state.selected);
       applySelection();
     }
 
@@ -220,6 +247,8 @@
       if (!state.dragging || !state.anchor) return;
       const el = e.target.closest(".hunk-row");
       if (!el) return;
+      const hk = hunkKey(Number(el.getAttribute("data-group")), Number(el.getAttribute("data-hunk")));
+      if (state.activeHunk !== hk) return;
       const anchorEl = rowsIndex.get(state.anchor)?.el;
       if (!anchorEl || anchorEl === el) return;
       state.selected = new Set(state.dragBase || []);
@@ -233,69 +262,21 @@
       state.dragBase = null;
     }
 
-    function groupAction(groupIndex, action, onlyHunk) {
-      const g = groups[groupIndex];
-      if (!g) return;
-      if (action === "discard" && onlyHunk == null && opts.onDiscardFile) {
-        opts.onDiscardFile(g);
-        return;
-      }
-      const rows = [];
-      const hunks = onlyHunk == null ? (g.hunks || []) : [(g.hunks || [])[onlyHunk]];
-      for (const h of hunks) rows.push(...changedRows(h));
+    function hunkAction(gi, hi, action) {
+      const g = groups[gi];
+      const h = g && (g.hunks || [])[hi];
+      if (!g || !h || g.mode === "readonly") return;
+      const selected = selectedRowsInHunk(gi, hi);
+      const rows = selected.length ? selected : changedRows(h);
       if (!rows.length) return;
       const lines = selectedLines(rows);
-      opts.onAction && opts.onAction(g, action, lines.oldLines, lines.newLines);
+      if (opts.onAction) opts.onAction(g, action, lines.oldLines, lines.newLines);
     }
 
-    async function toolAction(action) {
-      if (action === "clear") {
-        state.selected.clear();
-        state.anchor = null;
-        applySelection();
-        return;
-      }
-      if (action === "copy") {
-        const lines = [];
-        for (const key of state.selected) {
-          const info = rowsIndex.get(key);
-          if (!info) continue;
-          const g = groups[info.group];
-          const h = g && (g.hunks || [])[info.hunk];
-          const r = h && (h.rows || [])[info.row];
-          if (r) lines.push((r.type === "del" ? "-" : r.type === "ins" ? "+" : " ") + r.text);
-        }
-        if (lines.length && navigator.clipboard) navigator.clipboard.writeText(lines.join("\n")).then(
-          () => window.GitWeb && window.GitWeb.toast("已复制选中行"),
-          () => window.GitWeb && window.GitWeb.toast("复制失败", "err"),
-        );
-        return;
-      }
-      const byGroup = selectedRows();
-      if (!byGroup.size) return;
-      for (const [gi, rows] of byGroup) {
-        const g = groups[gi];
-        if (!g) continue;
-        const want = action === "stage" ? "stage" : action === "unstage" ? "unstage" : "discard";
-        if (g.mode !== want) continue;
-        const lines = selectedLines(rows);
-        if (opts.onAction) await opts.onAction(g, action, lines.oldLines, lines.newLines);
-      }
-    }
-
-    toolbar.addEventListener("click", (e) => {
-      const b = e.target.closest("[data-tool]");
-      if (!b) return;
-      toolAction(b.getAttribute("data-tool"));
-    });
     scroll.addEventListener("click", (e) => {
       const b = e.target.closest("[data-hunk-act]");
-      if (b) {
-        groupAction(Number(b.getAttribute("data-group")), b.getAttribute("data-hunk-act"), Number(b.getAttribute("data-hunk")));
-        return;
-      }
-      const gb = e.target.closest("[data-group-act]");
-      if (gb) groupAction(Number(gb.getAttribute("data-group")), gb.getAttribute("data-group-act"), null);
+      if (!b) return;
+      hunkAction(Number(b.getAttribute("data-group")), Number(b.getAttribute("data-hunk")), b.getAttribute("data-hunk-act"));
     });
     scroll.addEventListener("mousedown", (e) => {
       if (e.target.closest("button")) return;
@@ -303,27 +284,65 @@
     });
     scroll.addEventListener("mouseover", onRowOver);
     document.addEventListener("mouseup", endDrag);
+
     scroll.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       if (!window.GitCtx) return;
       const items = [];
-      if (state.selected.size) items.push({ label: "复制选中行", run: () => toolAction("copy") });
-      items.push({ label: "清空选择", run: () => toolAction("clear") });
+      if (state.selected.size) items.push({ label: "复制选中行", run: () => copySelected() });
+      if (state.selected.size) items.push({ label: "清空选择", run: () => clearSelection() });
+      if (!items.length) return;
       window.GitCtx.menu(e, items);
     });
+
+    function copySelected() {
+      const lines = [];
+      for (const key of state.selected) {
+        const info = rowsIndex.get(key);
+        if (!info) continue;
+        const g = groups[info.group];
+        const h = g && (g.hunks || [])[info.hunk];
+        const r = h && (h.rows || [])[info.row];
+        if (r) lines.push((r.type === "del" ? "-" : r.type === "ins" ? "+" : " ") + r.text);
+      }
+      if (lines.length && navigator.clipboard) {
+        navigator.clipboard.writeText(lines.join("\n")).then(
+          () => window.GitWeb && window.GitWeb.toast("已复制选中行"),
+          () => window.GitWeb && window.GitWeb.toast("复制失败", "err"),
+        );
+      }
+    }
+
+    function clearSelection() {
+      state.selected.clear();
+      state.activeHunk = null;
+      state.anchor = null;
+      applySelection();
+    }
+
+    const onWrapEvent = (ev) => {
+      state.wrap = !!ev.detail;
+      applyWrap();
+    };
+    const onStorage = (ev) => {
+      if (ev.key !== WRAP_KEY) return;
+      state.wrap = ev.newValue !== "0";
+      applyWrap();
+    };
+    window.addEventListener(WRAP_EVENT, onWrapEvent);
+    window.addEventListener("storage", onStorage);
 
     renderToolbar();
     render();
     return {
       destroy: () => {
         document.removeEventListener("mouseup", endDrag);
+        window.removeEventListener(WRAP_EVENT, onWrapEvent);
+        window.removeEventListener("storage", onStorage);
       },
-      clear: () => {
-        state.selected.clear();
-        applySelection();
-      },
+      clear: clearSelection,
     };
   }
 
-  window.GitHunks = { mount, rowText };
+  window.GitHunks = { mount };
 })();

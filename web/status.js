@@ -17,7 +17,7 @@
       listW: window.GitSplit ? GitSplit.num(LS_W, 52) : 52,
       stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
       commitH: window.GitSplit ? GitSplit.num("git-web.statusCommitH", 76) : 76,
-      hunks: null, hunkToken: 0,
+      hunks: null, hunkToken: 0, generating: false,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -66,7 +66,7 @@
             <div class="commit-box">
               <textarea id="status-message" placeholder="提交说明（Ctrl+Enter 提交）"></textarea>
               <div class="commit-tools">
-                <button id="status-gen" class="link-btn" title="根据已暂存文件生成一段可编辑的提交说明">生成提交日志</button>
+                <button id="status-gen" class="link-btn" title="让 Agent 根据已暂存改动生成一段简短、可编辑的提交说明">生成提交日志</button>
                 <span id="status-commit-hint" class="hint"></span>
               </div>
             </div>
@@ -165,6 +165,7 @@
       $("unstaged-check").checked = false;
       $("status-commit").disabled = state.staged.length === 0;
       $("status-commit-push").disabled = state.staged.length === 0 || !(currentInfo().remotes || []).length;
+      $("status-gen").disabled = state.generating || state.staged.length === 0;
       const hint = $("status-commit-hint");
       if (hint) hint.textContent = state.staged.length ? `${state.staged.length} 个文件将进入本次提交` : "先暂存文件";
       if (opts.onCount) opts.onCount(dirtyCount());
@@ -260,7 +261,6 @@
         host.innerHTML = "";
         state.hunks = window.GitHunks.mount(host, list, {
           onAction: hunkAction,
-          onDiscardFile: discardFile,
         });
       } catch (e) {
         if (token !== state.hunkToken) return;
@@ -271,27 +271,15 @@
     async function hunkAction(group, action, oldLines, newLines) {
       if (action === "discard") {
         const n = (oldLines || []).length + (newLines || []).length;
-        if (!(await window.GitWeb.confirm("丢弃改动", `丢弃 ${group.path} 中选中的 ${n} 行改动？此操作不可撤销。`, { okLabel: "丢弃", danger: true }))) return;
+        if (!(await window.GitWeb.confirm("丢弃改动", `丢弃 ${group.path} 中的这 ${n} 行改动？此操作不可撤销。`, { okLabel: "丢弃", danger: true }))) return;
       }
       try {
         await post("/api/git-edit", { repo, path: group.path, action, old_lines: oldLines, new_lines: newLines });
-        window.GitWeb.toast(action === "stage" ? "已暂存选中的行" : action === "unstage" ? "已取消暂存选中的行" : "已丢弃选中的行");
+        window.GitWeb.toast(action === "stage" ? "已暂存改动" : action === "unstage" ? "已取消暂存" : "已丢弃改动");
         await refresh();
         afterChange();
       } catch (e) {
         window.GitWeb.toast("操作失败：" + e.message, "err");
-      }
-    }
-
-    async function discardFile(group) {
-      if (!(await window.GitWeb.confirm("丢弃文件改动", `丢弃 ${group.path} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`, { okLabel: "丢弃", danger: true }))) return;
-      try {
-        await post("/api/discard", { repo, paths: [group.path], confirm: true });
-        window.GitWeb.toast("已丢弃 " + group.path);
-        await refresh();
-        afterChange();
-      } catch (e) {
-        window.GitWeb.toast("丢弃失败：" + e.message, "err");
       }
     }
 
@@ -386,22 +374,42 @@
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
     }
 
-    function generateLog() {
-      if (!state.staged.length) { window.GitWeb.toast("先暂存文件再生成日志", "err"); return; }
+    function localLog() {
       const rows = state.staged.slice().sort((a, b) => a.path.localeCompare(b.path));
       const labels = (f) => STATUS_LABELS[(f.status || "M").toUpperCase()] || "修改";
-      let title;
-      if (rows.length === 1) {
-        title = `${labels(rows[0])} ${rows[0].path}`;
-      } else {
-        const kinds = new Set(rows.map((f) => labels(f)));
-        title = kinds.size === 1 ? `${[...kinds][0]} ${rows.length} 个文件` : `更新 ${rows.length} 个文件`;
-      }
-      const lines = rows.map((f) => `- ${labels(f)} ${f.path}`);
-      const value = rows.length === 1 ? title : title + "\n\n" + lines.join("\n");
+      if (rows.length === 1) return `${labels(rows[0])} ${rows[0].path}`;
+      const kinds = new Set(rows.map((f) => labels(f)));
+      const title = kinds.size === 1 ? `${[...kinds][0]} ${rows.length} 个文件` : `更新 ${rows.length} 个文件`;
+      return title + "\n\n" + rows.slice(0, 3).map((f) => `- ${labels(f)} ${f.path}`).join("\n");
+    }
+
+    function fillMessage(value) {
       $("status-message").value = value;
       $("status-message").focus();
       $("status-message").setSelectionRange(value.length, value.length);
+    }
+
+    async function generateLog() {
+      if (!state.staged.length) { window.GitWeb.toast("先暂存文件再生成日志", "err"); return; }
+      if (state.generating) return;
+      state.generating = true;
+      const btn = $("status-gen");
+      if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
+      try {
+        const r = await post("/api/commit-message", { repo });
+        if (!r.message) throw new Error("Agent 没有返回提交日志");
+        fillMessage(r.message);
+        window.GitWeb.toast("已生成提交日志");
+      } catch (e) {
+        fillMessage(localLog());
+        window.GitWeb.toast("Agent 生成失败，已用文件摘要", "err");
+      } finally {
+        state.generating = false;
+        if (btn) {
+          btn.disabled = state.staged.length === 0;
+          btn.textContent = "生成提交日志";
+        }
+      }
     }
 
     async function commit(pushAfter) {

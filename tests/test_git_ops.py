@@ -59,6 +59,16 @@ class GitOpsTests(unittest.TestCase):
             self.assertIn("ins", types)
             self.assertIn("del", types)
 
+    def test_file_hunks_include_inline_change_segments(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nhello world\nthree\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            (repo / "a.txt").write_text("one\nhello brave world\nthree\n", encoding="utf-8")
+            data = git_ops.file_hunks(repo, "a.txt", "unstaged")
+            rows = [r for h in data["hunks"] for r in h["rows"] if r["type"] != "equal"]
+            self.assertTrue(any(r.get("segments") and any(s["changed"] for s in r["segments"]) for r in rows))
+
     def test_git_edit_lines_stages_and_discards_only_selected_line(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

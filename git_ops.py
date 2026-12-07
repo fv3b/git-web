@@ -968,6 +968,27 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
 
 # ---------- hunk / line editing for the compact diff panel ----------
 
+def _inline_segments(old_text: str, new_text: str) -> tuple[list[dict], list[dict]]:
+    """Common prefix/suffix highlight for one paired delete/add line."""
+    s = 0
+    m = min(len(old_text), len(new_text))
+    while s < m and old_text[s] == new_text[s]:
+        s += 1
+    eo, en = len(old_text), len(new_text)
+    while eo > s and en > s and old_text[eo - 1] == new_text[en - 1]:
+        eo -= 1
+        en -= 1
+
+    def parts(text: str, a: int, b: int) -> list[dict]:
+        out = []
+        for value, changed in ((text[:a], False), (text[a:b], True), (text[b:], False)):
+            if value:
+                out.append({"text": value, "changed": changed})
+        return out
+
+    return parts(old_text, s, eo), parts(new_text, s, en)
+
+
 def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
     old = old_text.splitlines()
     new = new_text.splitlines()
@@ -980,10 +1001,20 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
                 rows.append({"type": "equal", "old": i1 + k + 1, "new": j1 + k + 1, "text": old[i1 + k]})
             continue
         start = len(rows)
-        for k in range(i2 - i1):
-            rows.append({"type": "del", "old": i1 + k + 1, "new": None, "text": old[i1 + k]})
-        for k in range(j2 - j1):
-            rows.append({"type": "ins", "old": None, "new": j1 + k + 1, "text": new[j1 + k]})
+        if tag == "replace" and (i2 - i1) == (j2 - j1):
+            # Pair modified lines so the frontend can highlight the changed
+            # middle of each line, like the file-management merge view.
+            for k in range(i2 - i1):
+                old_segs, new_segs = _inline_segments(old[i1 + k], new[j1 + k])
+                rows.append({"type": "del", "old": i1 + k + 1, "new": None,
+                             "text": old[i1 + k], "segments": old_segs})
+                rows.append({"type": "ins", "old": None, "new": j1 + k + 1,
+                             "text": new[j1 + k], "segments": new_segs})
+        else:
+            for k in range(i2 - i1):
+                rows.append({"type": "del", "old": i1 + k + 1, "new": None, "text": old[i1 + k]})
+            for k in range(j2 - j1):
+                rows.append({"type": "ins", "old": None, "new": j1 + k + 1, "text": new[j1 + k]})
         changed.extend(range(start, len(rows)))
     if not changed:
         return []
