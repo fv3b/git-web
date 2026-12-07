@@ -32,6 +32,14 @@ class GitOpsTests(unittest.TestCase):
             self.assertIn("a.txt", [x["path"] for x in st["staged"]])
             self.assertIn("a.txt", [x["path"] for x in st["unstaged"]])
 
+    def test_repo_info_counts_unique_dirty_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            (repo / "b.txt").write_text("new\n", encoding="utf-8")
+            info = git_ops.repo_info(repo)
+            self.assertEqual(info["dirty_count"], 2)
+
     def test_tree_hidden_and_ignored_toggles(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

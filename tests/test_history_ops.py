@@ -80,6 +80,31 @@ class HistoryOpsTests(unittest.TestCase):
             self.assertIn("TWO", (repo / "a.txt").read_text(encoding="utf-8"))
             self.assertEqual(git_ops.stash_list(repo)["stashes"], [])
 
+    def test_stash_selected_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "a.txt", "one\nTWO\nthree\n")
+            write(repo / "b.txt", "new\n")
+            git_ops.stash_push(repo, "only a", paths=["a.txt"])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\ntwo\nthree\n")
+            self.assertEqual((repo / "b.txt").read_text(encoding="utf-8"), "new\n")
+            ref = git_ops.stash_list(repo)["stashes"][0]["ref"]
+            paths = [f["path"] for f in git_ops.stash_detail(repo, ref)["files"]]
+            self.assertEqual(paths, ["a.txt"])
+
+    def test_stash_selected_untracked(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "new.txt", "new\n")
+            write(repo / "other.txt", "other\n")
+            git_ops.stash_push(repo, "untracked", include_untracked=True, paths=["new.txt"])
+            self.assertFalse((repo / "new.txt").exists())
+            self.assertTrue((repo / "other.txt").exists())
+            ref = git_ops.stash_list(repo)["stashes"][0]["ref"]
+            paths = [f["path"] for f in git_ops.stash_detail(repo, ref)["files"]]
+            self.assertIn("new.txt", paths)
+            git_ops.stash_apply(repo, ref, pop=True)
+
     def test_stash_include_untracked(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

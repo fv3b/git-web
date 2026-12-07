@@ -39,6 +39,7 @@
           </div>
           <div id="file-tree" class="file-tree"></div>
         </aside>
+        <div class="split-v" id="worktree-split-v" role="separator" aria-orientation="vertical" title="拖动调整文件树宽度"></div>
         <section class="editor-pane">
           <div class="editor-toolbar">
             <div id="doc-tabs" class="doc-tabs"></div>
@@ -58,6 +59,17 @@
     const host = $("editor-host");
     const modeEl = $("file-mode");
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
+    const worktreeEl = root.querySelector(".worktree");
+    if (window.GitSplit) {
+      const saved = GitSplit.num("git-web.filePaneW", 260);
+      worktreeEl.style.setProperty("--file-pane-w", saved + "px");
+      GitSplit.drag($("worktree-split-v"), (ev) => {
+        const r = worktreeEl.getBoundingClientRect();
+        const w = GitSplit.clamp(ev.clientX - r.left, 180, 480);
+        worktreeEl.style.setProperty("--file-pane-w", w + "px");
+        state.filePaneW = w;
+      }, () => GitSplit.save("git-web.filePaneW", state.filePaneW || GitSplit.num("git-web.filePaneW", 260)));
+    }
 
     function modeButtons() {
       modeEl.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-mode") === state.mode));
@@ -177,8 +189,8 @@
           };
           menuAt(e, [
             { label: now ? "折叠目录" : "展开目录", run: toggle },
-            { label: "在此新建文件…", run: () => {
-              const name = prompt("新文件路径（相对仓库根）：", dirPath + "/");
+            { label: "在此新建文件…", run: async () => {
+              const name = await window.GitWeb.prompt("新建文件", "新文件路径（相对仓库根）：", dirPath + "/");
               if (!name) return;
               post("/api/file-create", { repo, path: name, text: "" }).then(() => afterFileOp().then(() => openFile(name))).catch((err) => window.GitWeb.toast(err.message, "err"));
             } },
@@ -313,11 +325,11 @@
       revealPath(path);
     }
 
-    function closeTab(path) {
+    async function closeTab(path) {
       const i = state.tabs.findIndex((t) => t.path === path);
       if (i < 0) return;
       const tab = state.tabs[i];
-      if (tab.dirty && !confirm(`关闭 ${path}？未保存的修改会丢失。`)) return;
+      if (tab.dirty && !(await window.GitWeb.confirm("关闭标签", `关闭 ${path}？未保存的修改会丢失。`, { okLabel: "关闭", danger: true }))) return;
       if (tab.editor) tab.editor.destroy();
       tab.panel.remove();
       state.tabs.splice(i, 1);
@@ -328,13 +340,13 @@
       } else renderTabs();
     }
 
-    function closeOthers(path) {
-      for (const tab of state.tabs.slice()) if (tab.path !== path) closeTab(tab.path);
+    async function closeOthers(path) {
+      for (const tab of state.tabs.slice()) if (tab.path !== path) await closeTab(tab.path);
       const keep = state.tabs.find((t) => t.path === path);
       if (keep) activate(path);
     }
-    function closeAll() {
-      for (const tab of state.tabs.slice()) closeTab(tab.path);
+    async function closeAll() {
+      for (const tab of state.tabs.slice()) await closeTab(tab.path);
     }
 
     function menuAt(e, items) {
@@ -414,13 +426,13 @@
         { label: "取消暂存", run: () => post("/api/stage", { repo, paths: [f.path], mode: "unstage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },
         null,
         { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
-        { label: "重命名…", run: () => {
-          const n = prompt("新路径（相对仓库根）：", f.path);
+        { label: "重命名…", run: async () => {
+          const n = await window.GitWeb.prompt("重命名", "新路径（相对仓库根）：", f.path);
           if (!n || n === f.path) return;
           post("/api/file-rename", { repo, old: f.path, new: n }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
         } },
-        { label: "删除…", danger: true, run: () => {
-          if (!confirm(`删除 ${f.path}？`)) return;
+        { label: "删除…", danger: true, run: async () => {
+          if (!(await window.GitWeb.confirm("删除文件", `删除 ${f.path}？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
           post("/api/file-delete", { repo, path: f.path, confirm: true }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
         } },
       ]);
@@ -438,8 +450,8 @@
       renderTree();
     };
     $("btn-refresh-tree").onclick = () => afterFileOp();
-    $("btn-new-file").onclick = () => {
-      const p = prompt("新文件路径（相对仓库根）：");
+    $("btn-new-file").onclick = async () => {
+      const p = await window.GitWeb.prompt("新建文件", "新文件路径（相对仓库根）：", "");
       if (!p) return;
       post("/api/file-create", { repo, path: p, text: "" }).then(() => { afterFileOp().then(() => openFile(p)); }).catch((err) => window.GitWeb.toast(err.message, "err"));
     };

@@ -3,6 +3,7 @@
   "use strict";
   const { get, post } = window.GitApi;
   const esc = window.esc;
+  const LS_SIDE = "git-web.gitSideW";
 
   function mount(root, repo, info, options) {
     const opts = options || {};
@@ -10,12 +11,12 @@
       repo, info,
       tab: ["status", "history", "stash"].includes(opts.tab) ? opts.tab : "status",
       path: opts.path || "",
-      branch: "",
       refs: null,
       dirty: 0,
-      stashes: 0,
+      stashes: [],
+      selectedStash: null,
+      activeRef: "",
       panes: {},
-      applyingFilters: false,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -25,10 +26,9 @@
           <div class="git-nav" id="git-nav">
             <button type="button" data-tab="status">文件状态 <span id="side-status-count" class="nav-count"></span></button>
             <button type="button" data-tab="history">历史</button>
-            <button type="button" data-tab="stash">贮藏 <span id="side-stash-count" class="nav-count"></span></button>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title"><span>分支</span><button id="refs-all" class="btn tiny" title="显示全部历史">全部</button></div>
+            <div class="git-side-title" title="点击分支定位提交；右键可切换分支"><span>分支</span></div>
             <div id="side-branches" class="refs-list"></div>
           </div>
           <div class="git-side-section">
@@ -36,20 +36,22 @@
             <div id="side-tags" class="refs-list"></div>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title"><span>远程</span></div>
+            <div class="git-side-title"><span>远程</span><button id="remote-fetch" class="side-action" title="获取远程仓库最新状态（只抓取，不合并）">抓取</button></div>
             <div id="side-remotes" class="refs-list"></div>
           </div>
+          <div class="git-side-section">
+            <div class="git-side-title"><span>贮藏</span><span id="side-stash-count" class="side-count"></span></div>
+            <div id="side-stashes" class="refs-list"></div>
+          </div>
         </aside>
+        <div class="split-v" id="git-side-split" role="separator" aria-orientation="vertical" title="拖动调整侧栏宽度"></div>
         <section class="git-main">
           <div class="git-toolbar">
-            <select id="git-branch-select" class="branch-select" title="切换分支"></select>
-            <button class="btn small" id="git-new-branch">新建分支</button>
-            <button class="btn small" id="git-fetch">抓取</button>
+            <button class="btn small primary" id="git-commit">提交</button>
             <button class="btn small" id="git-pull">拉取</button>
             <button class="btn small" id="git-push">推送</button>
-            <span class="sp"></span>
-            <button class="btn" id="git-stash">贮藏…</button>
-            <button class="btn primary" id="git-commit">提交</button>
+            <span class="toolbar-sep" aria-hidden="true"></span>
+            <button class="btn small" id="git-stash">贮藏…</button>
           </div>
           <div class="git-content" id="git-content"></div>
         </section>
@@ -57,9 +59,26 @@
 
     const $ = (id) => root.querySelector("#" + id);
     const content = $("git-content");
+    const viewEl = root.querySelector(".git-view");
+
+    if (window.GitSplit) {
+      const saved = GitSplit.num(LS_SIDE, 224);
+      viewEl.style.setProperty("--git-side-w", saved + "px");
+      GitSplit.drag($("git-side-split"), (ev) => {
+        const r = viewEl.getBoundingClientRect();
+        const w = GitSplit.clamp(ev.clientX - r.left, 180, 420);
+        viewEl.style.setProperty("--git-side-w", w + "px");
+        state.sideW = w;
+      }, () => GitSplit.save(LS_SIDE, state.sideW || GitSplit.num(LS_SIDE, 224)));
+    }
+
+    function cleanMessage(message) {
+      const text = String(message || "");
+      return text.replace(/^On .*?: /, "").replace(/^WIP on .*?: /, "") || "（无说明）";
+    }
 
     function applyTabButtons() {
-      root.querySelectorAll("[data-tab]").forEach((b) => {
+      root.querySelectorAll("#git-nav [data-tab]").forEach((b) => {
         b.classList.toggle("on", b.getAttribute("data-tab") === state.tab);
       });
     }
@@ -72,11 +91,16 @@
 
     function renderNavCounts() {
       setCount($("side-status-count"), state.dirty);
-      setCount($("side-stash-count"), state.stashes);
+      setCount($("side-stash-count"), state.stashes.length);
     }
 
-    function badge(text, cls, title) {
-      return `<span class="ref-badge ${cls}" title="${esc(title)}">${esc(text)}</span>`;
+    function refBadges(item, isCurrent) {
+      if (!window.GitBadges) return "";
+      return GitBadges.html({
+        dirty: isCurrent ? (state.dirty || (state.refs && state.refs.dirty_count) || 0) : 0,
+        ahead: item.ahead,
+        behind: item.behind,
+      });
     }
 
     function refRow(kind, item) {
@@ -84,39 +108,59 @@
       btn.type = "button";
       const isBranch = kind === "branch";
       const isCurrent = isBranch && state.refs && state.refs.current === item.name;
-      const active = state.branch && state.branch === item.name;
-      btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "");
-      btn.title = item.name;
-      const badges = [];
-      if (isCurrent && state.dirty) badges.push(badge(state.dirty, "dirty", "未提交文件"));
-      if (isBranch && item.ahead) badges.push(badge("↑" + item.ahead, "ahead", "未推送"));
-      if (isBranch && item.behind) badges.push(badge("↓" + item.behind, "behind", "未拉取"));
-      btn.innerHTML = `<span class="ref-name">${esc(item.name)}</span><span class="ref-badges">${badges.join("")}</span>`;
-      btn.onclick = () => {
-        if (state.branch === item.name) {
-          state.branch = "";
-        } else {
-          state.branch = item.name;
-        }
-        state.path = "";
-        setTab("history", { path: "" });
-        renderSidebar();
-      };
+      const currentItem = state.refs && (state.refs.local || []).find((b) => b.name === state.refs.current);
+      const tracked = kind === "remote" && currentItem && currentItem.upstream === item.name;
+      const activeKey = kind + ":" + item.name;
+      const active = state.activeRef === activeKey;
+      btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "") + (tracked ? " tracked" : "");
+      btn.title = tracked ? `${item.name}（当前分支的上游）` : item.name;
+      btn.innerHTML = `<span class="ref-name">${esc(item.name)}</span><span class="ref-badges">${refBadges(item, isCurrent)}</span>`;
+      btn.onclick = () => selectRef(kind, item);
       btn.oncontextmenu = (e) => {
         e.preventDefault();
         if (!window.GitCtx) return;
         const items = [];
         if (isBranch) {
-          items.push({ label: "筛选此分支历史", run: () => { state.branch = item.name; state.path = ""; setTab("history", { path: "" }); renderSidebar(); } });
           if (!isCurrent) items.push({ label: "切换到此分支", run: () => checkoutBranch(item.name) });
+          items.push({ label: "定位到该分支最新提交", run: () => selectRef(kind, item) });
         } else {
-          items.push({ label: kind === "tag" ? "筛选此标签历史" : "筛选此远程历史", run: () => { state.branch = item.name; state.path = ""; setTab("history", { path: "" }); renderSidebar(); } });
+          items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           if (kind === "remote") items.push({ label: "抓取此远程", run: () => fetchRemote(item.name) });
         }
         items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
         GitCtx.menu(e, items);
       };
       return btn;
+    }
+
+    function renderStashes() {
+      const list = $("side-stashes");
+      list.replaceChildren();
+      setCount($("side-stash-count"), state.stashes.length);
+      if (!state.stashes.length) {
+        list.innerHTML = `<div class="hint pad-sm">没有贮藏</div>`;
+        return;
+      }
+      for (const s of state.stashes) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ref-row stash-side-row" + (state.selectedStash === s.ref ? " on" : "");
+        btn.title = cleanMessage(s.message);
+        btn.innerHTML = `<span class="ref-name">${esc(s.ref)}</span><span class="stash-side-msg">${esc(cleanMessage(s.message))}</span>`;
+        btn.onclick = () => openStash(s.ref);
+        btn.oncontextmenu = (e) => {
+          e.preventDefault();
+          if (!window.GitCtx) return;
+          GitCtx.menu(e, [
+            { label: "应用", run: () => applyStash(s.ref, false) },
+            { label: "弹出", run: () => applyStash(s.ref, true) },
+            null,
+            { label: "复制引用", run: () => GitCtx.copy(s.ref) },
+            { label: "删除…", danger: true, run: () => dropStash(s.ref) },
+          ]);
+        };
+        list.appendChild(btn);
+      }
     }
 
     function renderSidebar() {
@@ -134,31 +178,11 @@
       for (const t of refs.tags) tags.appendChild(refRow("tag", t));
       if (!refs.remote.length) remotes.innerHTML = `<div class="hint pad-sm">没有远程</div>`;
       for (const r of refs.remote) remotes.appendChild(refRow("remote", r));
-      fillBranchSelect();
+      renderStashes();
       const hasRemote = (currentInfo().remotes || []).length > 0;
-      $("git-fetch").disabled = !hasRemote;
+      $("remote-fetch").disabled = !hasRemote;
       $("git-pull").disabled = !hasRemote;
       $("git-push").disabled = !hasRemote;
-    }
-
-    function fillBranchSelect() {
-      const sel = $("git-branch-select");
-      const refs = state.refs || { local: [], current: "" };
-      sel.replaceChildren();
-      const local = document.createElement("optgroup");
-      local.label = "本地分支";
-      for (const b of refs.local) {
-        const o = document.createElement("option");
-        o.textContent = b.name;
-        o.value = b.name;
-        if (b.name === refs.current) o.selected = true;
-        local.appendChild(o);
-      }
-      sel.appendChild(local);
-      sel.onchange = () => {
-        if (sel.value && sel.value !== refs.current) checkoutBranch(sel.value);
-        else sel.value = refs.current;
-      };
     }
 
     async function refreshSidebar() {
@@ -174,9 +198,18 @@
         for (const f of st.unstaged || []) paths.add(f.path);
         for (const p of st.conflicts || []) paths.add(p);
         state.dirty = paths.size;
-        state.stashes = (stash.stashes || []).length;
-        if (state.branch && ![...(refs.local || []), ...(refs.tags || []), ...(refs.remote || [])].some((x) => x.name === state.branch)) {
-          state.branch = "";
+        state.stashes = stash.stashes || [];
+        if (state.selectedStash && !state.stashes.some((s) => s.ref === state.selectedStash)) {
+          state.selectedStash = null;
+        }
+        if (!state.stashes.length && stashPane && stashPane.__clear) stashPane.__clear();
+        if (state.tab === "stash") {
+          if (!state.selectedStash && state.stashes.length) state.selectedStash = state.stashes[0].ref;
+          if (state.selectedStash && stashPane && stashPane.__select) {
+            stashPane.__select(state.selectedStash, true);
+          } else if (!state.selectedStash && stashPane && stashPane.__clear) {
+            stashPane.__clear();
+          }
         }
         renderSidebar();
       } catch (e) {
@@ -196,11 +229,7 @@
       if (tab === "status") {
         window.GitStatusView.mount(el, repo, info, {
           embedded: true,
-          onCount: (n) => {
-            state.dirty = n;
-            if (state.refs) renderSidebar();
-            else renderNavCounts();
-          },
+          onCount: (n) => { state.dirty = n; renderSidebar(); },
           onChanged: () => { refreshSidebar(); },
           onOpenHistory: (path) => openHistory(path),
           onOpenFile: (path) => { if (opts.onOpenFile) opts.onOpenFile(path); },
@@ -208,11 +237,10 @@
         statusPane = el;
       } else if (tab === "history") {
         window.GitHistory.mount(el, repo, info, state.path, {
-          branch: state.branch,
           onOpenStatus: () => setTab("status"),
           onOpenFile: (path) => { if (opts.onOpenFile) opts.onOpenFile(path); },
           onChanged: () => refreshSidebar(),
-          onBranchCleared: () => { state.branch = ""; renderSidebar(); },
+          onClearRef: () => { state.activeRef = ""; renderSidebar(); },
           onPathChange: (path) => {
             state.path = path || "";
             if (window.GitWeb && GitWeb.setGitLocation) GitWeb.setGitLocation("history", state.path);
@@ -221,8 +249,8 @@
         historyPane = el;
       } else {
         window.GitStashView.mount(el, repo, info, {
-          onCreate: openStashDialog,
-          onChanged: () => { refreshSidebar(); if (statusPane && statusPane.__refresh) statusPane.__refresh(); },
+          onApply: (ref, pop) => applyStash(ref, pop),
+          onDrop: (ref) => dropStash(ref),
         });
         stashPane = el;
       }
@@ -244,9 +272,9 @@
       for (const [name, el] of Object.entries(state.panes)) el.classList.toggle("hidden", name !== tab);
       applyTabButtons();
       if (!o.silent && window.GitWeb && GitWeb.setGitLocation) GitWeb.setGitLocation(tab, state.path);
-      if (!existed) return;
+      if (!existed || o.refresh === false) return;
       if (tab === "history" && historyPane) {
-        if (historyPane.__setFilters) historyPane.__setFilters(state.branch, state.path);
+        if (historyPane.__setPath) historyPane.__setPath(state.path);
       } else if (tab === "status" && statusPane && statusPane.__refresh) {
         statusPane.__refresh();
       } else if (tab === "stash" && stashPane && stashPane.__refresh) {
@@ -255,10 +283,25 @@
     }
 
     function openHistory(path) {
-      state.branch = "";
+      state.activeRef = "";
       state.path = path || "";
       setTab("history", { path: state.path });
       renderSidebar();
+    }
+
+    function selectRef(kind, item) {
+      state.activeRef = kind + ":" + item.name;
+      state.path = "";
+      setTab("history", { path: "", refresh: false });
+      renderSidebar();
+      if (historyPane && historyPane.__focusRef) historyPane.__focusRef(item.sha, item.name);
+    }
+
+    function openStash(ref) {
+      state.selectedStash = ref;
+      setTab("stash", { refresh: false });
+      renderStashes();
+      if (stashPane && stashPane.__select) stashPane.__select(ref);
     }
 
     function refresh() {
@@ -270,24 +313,20 @@
 
     async function checkoutBranch(branch) {
       if (!branch) return;
-      if (!confirm(`切换到分支 ${branch}？未保存的编辑可能受影响。`)) {
-        if (state.refs) fillBranchSelect();
-        return;
-      }
+      if (!(await window.GitWeb.confirm("切换分支", `切换到分支 ${branch}？未保存的编辑可能受影响。`, { okLabel: "切换" }))) return;
       try {
         await post("/api/checkout", { repo, branch });
         window.GitWeb.toast("已切换到 " + branch);
-        state.branch = "";
+        state.activeRef = "";
         state.path = "";
         if (window.GitWeb.setGitLocation) window.GitWeb.setGitLocation(state.tab, "");
         await window.GitWeb.refreshRepo();
         await refreshSidebar();
         if (statusPane && statusPane.__refresh) statusPane.__refresh();
-        if (historyPane && historyPane.__setFilters) historyPane.__setFilters("", "");
+        if (historyPane && historyPane.__setPath) historyPane.__setPath("");
         if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
       } catch (e) {
         window.GitWeb.toast("切换失败：" + e.message, "err");
-        if (state.refs) fillBranchSelect();
       }
     }
 
@@ -295,6 +334,7 @@
       try {
         await post("/api/fetch", { repo, remote });
         window.GitWeb.toast("已抓取 " + remote);
+        await window.GitWeb.refreshRepo();
         await refreshSidebar();
         if (historyPane && historyPane.__refresh) historyPane.__refresh();
       } catch (e) {
@@ -303,51 +343,109 @@
     }
 
     async function syncAction(kind) {
-      const label = kind === "push" ? "推送" : kind === "pull" ? "拉取" : "抓取";
-      if (kind !== "fetch" && !confirm(`${label}当前分支？`)) return;
+      const label = kind === "push" ? "推送" : "拉取";
       const remotes = currentInfo().remotes || [];
+      if (!remotes.length) return;
       const remote = remotes.includes("origin") ? "origin" : remotes[0];
+      const branch = currentInfo().branch || "当前分支";
+      const text = kind === "pull"
+        ? `从 ${remote}/${branch} 拉取到本地 ${branch}？`
+        : `把本地 ${branch} 推送到 ${remote}/${branch}？`;
+      if (!(await window.GitWeb.confirm(label, text, { okLabel: label }))) return;
       try {
         await post(`/api/${kind}`, { repo, remote, branch: currentInfo().branch });
         window.GitWeb.toast(label + "成功");
         await window.GitWeb.refreshRepo();
         await refreshSidebar();
-        if (kind !== "fetch") {
-          if (statusPane && statusPane.__refresh) statusPane.__refresh();
-          if (historyPane && historyPane.__refresh) historyPane.__refresh();
-          if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
-        }
+        if (statusPane && statusPane.__refresh) statusPane.__refresh();
+        if (historyPane && historyPane.__refresh) historyPane.__refresh();
+        if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
       } catch (e) {
         window.GitWeb.toast(label + "失败：" + e.message, "err");
       }
     }
 
-    async function newBranch() {
-      const name = prompt("新分支名（从当前 HEAD 建）：");
-      if (!name) return;
+    async function applyStash(ref, pop) {
       try {
-        await post("/api/branch", { repo, name });
-        window.GitWeb.toast("已创建并切换到 " + name);
-        state.branch = "";
-        state.path = "";
-        if (window.GitWeb.setGitLocation) window.GitWeb.setGitLocation(state.tab, "");
+        await post("/api/stash-apply", { repo, ref, pop });
+        window.GitWeb.toast(pop ? "已弹出贮藏" : "已应用贮藏");
         await window.GitWeb.refreshRepo();
         await refreshSidebar();
         if (statusPane && statusPane.__refresh) statusPane.__refresh();
-        if (historyPane && historyPane.__setFilters) historyPane.__setFilters("", "");
-        if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
+        if (historyPane && historyPane.__refresh) historyPane.__refresh();
       } catch (e) {
-        window.GitWeb.toast("建分支失败：" + e.message, "err");
+        window.GitWeb.toast((pop ? "弹出" : "应用") + "失败：" + e.message, "err");
+        await window.GitWeb.refreshRepo().catch(() => {});
+        await refreshSidebar();
       }
     }
 
-    function openStashDialog() {
+    async function dropStash(ref) {
+      if (!ref) return;
+      if (!(await window.GitWeb.confirm("删除贮藏", `删除 ${ref}？删除后不可恢复。`, { okLabel: "删除", danger: true }))) return;
+      try {
+        await post("/api/stash-drop", { repo, ref });
+        window.GitWeb.toast("已删除贮藏 " + ref);
+        if (state.selectedStash === ref) state.selectedStash = null;
+        await window.GitWeb.refreshRepo();
+        await refreshSidebar();
+      } catch (e) {
+        window.GitWeb.toast("删除贮藏失败：" + e.message, "err");
+      }
+    }
+
+    function uniqueStatusFiles(st) {
+      const map = new Map();
+      for (const f of st.staged || []) map.set(f.path, f.status || "M");
+      for (const f of st.unstaged || []) map.set(f.path, f.status || "U");
+      return [...map.entries()].map(([path, status]) => ({ path, status }));
+    }
+
+    async function openStashDialog() {
+      let st;
+      try {
+        st = await get("/api/status", { repo });
+      } catch (e) {
+        window.GitWeb.toast("读取改动失败：" + e.message, "err");
+        return;
+      }
+      const files = uniqueStatusFiles(st);
+      if (!files.length) { window.GitWeb.toast("没有可贮藏的改动", "err"); return; }
       const body = document.createElement("div");
       body.className = "stash-dialog";
       body.innerHTML = `
         <label class="field"><span>说明</span><input id="stash-msg" placeholder="这次贮藏做了什么（可留空）" autocomplete="off"></label>
+        <label class="check-row"><input type="checkbox" id="stash-all" checked> 全选</label>
+        <div class="stash-pick-list" id="stash-pick-list"></div>
         <label class="check-row"><input type="checkbox" id="stash-untracked"> 包含未跟踪文件</label>
-        <p class="hint">贮藏后工作区会回到上次提交的干净状态；可在「贮藏」里应用或弹出。</p>`;
+        <p class="hint">只贮藏勾选的文件；未勾选的改动会留在工作区。</p>`;
+      const pick = body.querySelector("#stash-pick-list");
+      for (const f of files) {
+        const row = document.createElement("label");
+        row.className = "stash-pick-row";
+        row.innerHTML = `<input type="checkbox" checked data-path="${esc(f.path)}"><span class="st st-${esc(String(f.status).toLowerCase())}">${esc(f.status)}</span><span class="pick-name">${esc(f.path)}</span>`;
+        pick.appendChild(row);
+      }
+      const all = body.querySelector("#stash-all");
+      const untrackedBox = body.querySelector("#stash-untracked");
+      const syncUntracked = () => {
+        const has = [...pick.querySelectorAll("input[type=checkbox]:checked")].some((x) => {
+          const row = x.closest(".stash-pick-row");
+          return row && row.querySelector(".st") && row.querySelector(".st").textContent === "U";
+        });
+        if (has) untrackedBox.checked = true;
+        untrackedBox.disabled = has;
+      };
+      all.onchange = () => {
+        body.querySelectorAll("#stash-pick-list input[type=checkbox]").forEach((x) => { x.checked = all.checked; });
+        syncUntracked();
+      };
+      pick.addEventListener("change", () => {
+        const boxes = [...pick.querySelectorAll("input[type=checkbox]")];
+        all.checked = boxes.length > 0 && boxes.every((x) => x.checked);
+        syncUntracked();
+      });
+      syncUntracked();
       window.GitWeb.showModal({
         title: "贮藏当前改动",
         body,
@@ -355,14 +453,23 @@
           { label: "取消", onClick: () => window.GitWeb.hideModal() },
           { label: "贮藏", kind: "primary", onClick: async () => {
             const message = body.querySelector("#stash-msg").value.trim();
-            const include = body.querySelector("#stash-untracked").checked;
+            const includeBox = body.querySelector("#stash-untracked").checked;
+            const selectedRows = [...pick.querySelectorAll("input[type=checkbox]:checked")];
+            const paths = selectedRows.map((x) => x.getAttribute("data-path"));
+            if (!paths.length) { window.GitWeb.toast("至少选择一个文件", "err"); return; }
+            const hasUntracked = selectedRows.some((x) => {
+              const row = x.closest(".stash-pick-row");
+              return row && row.querySelector(".st") && row.querySelector(".st").textContent === "U";
+            });
+            const include = includeBox || hasUntracked;
             try {
-              await post("/api/stash", { repo, message, include_untracked: include });
+              await post("/api/stash", { repo, message, include_untracked: include, paths });
               window.GitWeb.hideModal();
               window.GitWeb.toast("已贮藏");
+              await window.GitWeb.refreshRepo();
               await refreshSidebar();
+              if (state.stashes.length) openStash(state.stashes[0].ref);
               if (statusPane && statusPane.__refresh) statusPane.__refresh();
-              if (stashPane && stashPane.__refresh) stashPane.__refresh();
               if (historyPane && historyPane.__refresh) historyPane.__refresh();
               if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
             } catch (e) {
@@ -374,21 +481,17 @@
       setTimeout(() => { const i = body.querySelector("#stash-msg"); if (i) i.focus(); }, 30);
     }
 
-    $("git-new-branch").onclick = newBranch;
-    $("git-fetch").onclick = () => syncAction("fetch");
+    $("git-commit").onclick = () => { setTab("status"); if (statusPane && statusPane.__focusMessage) statusPane.__focusMessage(); };
     $("git-pull").onclick = () => syncAction("pull");
     $("git-push").onclick = () => syncAction("push");
     $("git-stash").onclick = openStashDialog;
-    $("git-commit").onclick = () => { setTab("status"); if (statusPane && statusPane.__focusMessage) statusPane.__focusMessage(); };
+    $("remote-fetch").onclick = () => {
+      const remotes = currentInfo().remotes || [];
+      if (remotes.length) fetchRemote(remotes.includes("origin") ? "origin" : remotes[0]);
+    };
     root.querySelectorAll("#git-nav [data-tab]").forEach((b) => {
       b.onclick = () => setTab(b.getAttribute("data-tab"));
     });
-    $("refs-all").onclick = () => {
-      state.branch = "";
-      state.path = "";
-      renderSidebar();
-      setTab("history", { path: "" });
-    };
 
     const onRepoChanged = () => { refreshSidebar(); };
     window.addEventListener("git-web:repo-changed", onRepoChanged);
@@ -406,6 +509,9 @@
 
     renderSidebar();
     setTab(state.tab, { path: state.path, silent: true });
+    if (state.tab === "stash" && state.stashes.length) {
+      // stash list arrives after refreshSidebar; refreshSidebar selects the first.
+    }
     refreshSidebar();
   }
 

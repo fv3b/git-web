@@ -9,19 +9,21 @@
   function mount(root, repo, info, pathFilter, options) {
     const opts = options || {};
     const state = {
-      repo, info, path: pathFilter || "", branch: opts.branch || "", q: "",
+      repo, info, path: pathFilter || "", q: "",
       commits: [], total: 0, hasMore: false, visible: 50,
       selected: null, loading: false, diff: null, dirtyCount: 0,
+      suppressAutoSelect: false, pendingSelection: null, initialLoad: null,
       detailH: window.GitSplit ? GitSplit.num(LS_DETAIL, 250) : 250,
       metaH: window.GitSplit ? GitSplit.num(LS_META, 42) : 42,
+      sideW: window.GitSplit ? GitSplit.num("git-web.historySideW", 42) : 42,
     };
     root.innerHTML = `
       <div class="history embedded">
         <section class="history-main">
           <div class="history-filter">
             <input id="hist-search" placeholder="搜索说明、作者或提交号" autocomplete="off">
-            <span id="hist-branch-chip" class="path-chip" style="display:none"></span>
             <span id="hist-path-chip" class="path-chip" style="display:none"></span>
+            <button id="hist-clear" class="btn tiny" title="清除搜索和路径筛选">全部</button>
             <span id="hist-count" class="hint"></span>
           </div>
           <div class="commit-table-wrap" id="commit-scroll">
@@ -35,6 +37,7 @@
             <div class="commit-meta" id="commit-meta"><div class="hint">选择一条提交查看详情</div></div>
             <div class="split-h commit-meta-split" id="commit-meta-split" role="separator" aria-orientation="horizontal" title="拖动调整提交信息 / 文件列表高度"></div>
             <div class="commit-files" id="commit-files"></div>
+            <div class="split-v commit-side-split" id="commit-side-split" role="separator" aria-orientation="vertical" title="拖动调整左侧详情 / diff 宽度"></div>
             <div class="commit-diff" id="commit-diff"><div class="hint">选择文件查看差异</div></div>
           </div>
         </section>
@@ -45,11 +48,11 @@
     const body = $("commit-body");
     const search = $("hist-search");
     const chip = $("hist-path-chip");
-    const branchChip = $("hist-branch-chip");
     const detail = $("commit-detail");
 
     detail.style.height = state.detailH + "px";
     detail.style.setProperty("--meta-h", state.metaH + "%");
+    detail.style.setProperty("--history-side-w", state.sideW + "%");
 
     function currentBranch() {
       return ((window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {}).branch || "";
@@ -61,16 +64,6 @@
         chip.innerHTML = `${esc(state.path)} <button class="chip-x" title="清除">×</button>`;
         chip.querySelector(".chip-x").onclick = () => setPath("");
       } else chip.style.display = "none";
-      if (state.branch) {
-        branchChip.style.display = "";
-        branchChip.innerHTML = `筛选：${esc(state.branch)} <button class="chip-x" title="清除">×</button>`;
-        branchChip.querySelector(".chip-x").onclick = () => {
-          state.branch = "";
-          branchChip.style.display = "none";
-          if (opts.onBranchCleared) opts.onBranchCleared();
-          reload();
-        };
-      } else branchChip.style.display = "none";
     }
     updateChips();
 
@@ -92,6 +85,7 @@
     }
 
     function reset() {
+      state.pendingSelection = state.selected;
       state.commits = [];
       state.total = 0;
       state.hasMore = false;
@@ -107,7 +101,7 @@
       try {
         const skip = first ? 0 : state.commits.length;
         const data = await get("/api/log", {
-          repo, skip, limit: 200, q: state.q, branch: state.branch, path: state.path,
+          repo, skip, limit: 200, q: state.q, path: state.path,
         });
         if (first) state.commits = data.commits || [];
         else state.commits = state.commits.concat(data.commits || []);
@@ -115,7 +109,12 @@
         state.hasMore = !!data.has_more;
         $("hist-count").textContent = `${state.total} 条`;
         render();
-        if (!state.selected && state.commits.length) select(state.commits[0].hash);
+        if (!state.selected && !state.suppressAutoSelect) {
+          const keep = state.pendingSelection && state.commits.find((c) => c.hash === state.pendingSelection);
+          state.pendingSelection = null;
+          if (keep) select(keep.hash);
+          else if (state.commits.length) select(state.commits[0].hash);
+        }
       } catch (e) {
         body.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
       } finally {
@@ -141,7 +140,7 @@
       const visible = Math.min(state.visible, state.commits.length);
       const tableWrap = root.querySelector(".commit-table-wrap");
       if (tableWrap) tableWrap.style.setProperty("--graph-width", layout.width + "px");
-      const showUncommitted = state.dirtyCount > 0 && !state.path && (!state.branch || state.branch === currentBranch());
+      const showUncommitted = state.dirtyCount > 0 && !state.path && !state.q;
       body.classList.toggle("has-uncommitted", showUncommitted);
       const svg = window.GitGraph.renderSvg(layout, visible);
       const rows = [];
@@ -159,7 +158,11 @@
       body.innerHTML = `<div class="commit-graph">${svg}</div>` + (showUncommitted ? uncommittedRow() : "") + rows.join("");
       for (const row of body.querySelectorAll(".commit-row")) {
         const hash = row.getAttribute("data-hash");
-        row.onclick = () => { if (hash === "__worktree__") opts.onOpenStatus && opts.onOpenStatus(); else select(hash); };
+        row.onclick = () => {
+          if (hash === "__worktree__") { opts.onOpenStatus && opts.onOpenStatus(); return; }
+          if (opts.onClearRef) opts.onClearRef();
+          select(hash);
+        };
         row.oncontextmenu = (e) => {
           if (hash === "__worktree__") {
             e.preventDefault();
@@ -245,11 +248,7 @@
             e.preventDefault();
             if (!window.GitCtx) return;
             GitCtx.menu(e, [
-              { label: "查看此文件历史", run: () => {
-                state.branch = "";
-                if (opts.onBranchCleared) opts.onBranchCleared();
-                setPath(f.path);
-              } },
+              { label: "查看此文件历史", run: () => setPath(f.path) },
               { label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(f.path) },
               null,
               { label: "复制路径", run: () => GitCtx.copy(f.path) },
@@ -280,17 +279,73 @@
     }
 
     function setPath(path) {
-      state.path = path || "";
+      const next = path || "";
+      const changed = next !== state.path;
+      state.path = next;
       updateChips();
-      if (opts.onPathChange) opts.onPathChange(state.path);
+      if (opts.onPathChange) opts.onPathChange(next);
+      if (changed && opts.onClearRef) opts.onClearRef();
       reload();
     }
 
-    function setFilters(branch, path) {
-      state.branch = branch || "";
-      state.path = path || "";
+    function clearFilters() {
+      if (timer) clearTimeout(timer);
+      state.q = "";
+      state.path = "";
+      state.pendingSelection = null;
+      state.selected = null;
+      search.value = "";
       updateChips();
-      reload();
+      if (opts.onPathChange) opts.onPathChange("");
+      if (opts.onClearRef) opts.onClearRef();
+      const p = reload();
+      if (p && p.then) p.then(() => { scroll.scrollTop = 0; }).catch(() => {});
+    }
+
+    async function waitIdle() {
+      while (state.loading) await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+
+    async function focusRef(hash, name) {
+      if (!hash) return;
+      if (timer) clearTimeout(timer);
+      if (state.initialLoad) {
+        try { await state.initialLoad; } catch (e) {}
+        state.initialLoad = null;
+      }
+      state.q = "";
+      state.path = "";
+      state.pendingSelection = null;
+      search.value = "";
+      updateChips();
+      if (opts.onPathChange) opts.onPathChange("");
+      state.suppressAutoSelect = true;
+      try {
+        await waitIdle();
+        await reset();
+        await waitIdle();
+        let guard = 0;
+        while (!state.commits.some((c) => c.hash === hash) && state.hasMore && guard < 30) {
+          await fetchPage(false);
+          await waitIdle();
+          guard++;
+        }
+      } finally {
+        state.suppressAutoSelect = false;
+      }
+      const index = state.commits.findIndex((c) => c.hash === hash);
+      if (index < 0) {
+        if (window.GitWeb && window.GitWeb.toast) window.GitWeb.toast(`没有在当前历史里找到 ${name || hash.slice(0, 7)}`, "err");
+        return;
+      }
+      state.visible = Math.max(state.visible, index + 51);
+      render();
+      await select(hash);
+      const row = body.querySelector(`.commit-row[data-hash="${hash}"]`);
+      if (row) {
+        const top = row.offsetTop - scroll.clientHeight / 2 + row.offsetHeight / 2;
+        scroll.scrollTop = Math.max(0, top);
+      }
     }
 
     function contextMenu(e, hash) {
@@ -308,8 +363,8 @@
       ]);
     }
 
-    function mergeCommit(hash) {
-      if (!confirm("把这个提交合并到当前分支？")) return;
+    async function mergeCommit(hash) {
+      if (!(await window.GitWeb.confirm("合并提交", "把这个提交合并到当前分支？", { okLabel: "合并" }))) return;
       post("/api/merge", { repo, branch: hash }).then((r) => {
         if (r.status === "conflicts") {
           const bodyEl = document.createElement("div");
@@ -334,18 +389,19 @@
       }).catch((err) => window.GitWeb.toast("合并失败：" + err.message, "err"));
     }
 
-    function branchAt(hash) {
-      const name = prompt("分支名：");
+    async function branchAt(hash) {
+      const name = await window.GitWeb.prompt("在此建分支", "分支名：", "");
       if (!name) return;
       post("/api/branch", { repo, name, at: hash }).then(() => {
         window.GitWeb.toast("已建分支 " + name);
         reload();
         if (opts.onChanged) opts.onChanged();
+        window.GitWeb.refreshRepo().catch(() => {});
       }).catch((err) => window.GitWeb.toast(err.message, "err"));
     }
 
-    function tagAt(hash) {
-      const name = prompt("标签名：");
+    async function tagAt(hash) {
+      const name = await window.GitWeb.prompt("在此打标签", "标签名：", "");
       if (!name) return;
       post("/api/tag", { repo, name, commit: hash }).then(() => {
         window.GitWeb.toast("已打标签 " + name);
@@ -372,7 +428,7 @@
       bodyEl.querySelectorAll("[data-mode]").forEach((b) => {
         b.onclick = async () => {
           const mode = b.getAttribute("data-mode");
-          if (mode === "hard" && !confirm("强行合并会丢弃所有未提交改动，且不可恢复。继续？")) return;
+          if (mode === "hard" && !(await window.GitWeb.confirm("强行合并", "强行合并会丢弃所有未提交改动，且不可恢复。继续？", { okLabel: "强行合并", danger: true }))) return;
           try {
             await post("/api/reset", { repo, commit: hash, mode, confirm: mode === "hard" });
             window.GitWeb.hideModal();
@@ -390,8 +446,13 @@
     let timer = null;
     search.oninput = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { state.q = search.value.trim(); reset(); }, 250);
+      timer = setTimeout(() => {
+        state.q = search.value.trim();
+        if (opts.onClearRef) opts.onClearRef();
+        reset();
+      }, 250);
     };
+    $("hist-clear").onclick = clearFilters;
 
     if (window.GitSplit) {
       GitSplit.drag($("history-split"), (ev) => {
@@ -408,6 +469,12 @@
         state.metaH = pct;
         detail.style.setProperty("--meta-h", pct + "%");
       }, () => GitSplit.save(LS_META, state.metaH));
+      GitSplit.drag($("commit-side-split"), (ev) => {
+        const r = detail.getBoundingClientRect();
+        const pct = GitSplit.clamp(((ev.clientX - r.left) / Math.max(1, r.width)) * 100, 24, 68);
+        state.sideW = pct;
+        detail.style.setProperty("--history-side-w", pct + "%");
+      }, () => GitSplit.save("git-web.historySideW", state.sideW));
     }
 
     function clampDetail() {
@@ -424,16 +491,16 @@
     window.addEventListener("resize", clampDetail);
 
     root.__refresh = () => { updateChips(); return reset(); };
-    root.__setBranch = (branch) => { setFilters(branch, state.path); };
-    root.__setPath = (path) => { setFilters(state.branch, path); };
-    root.__setFilters = (branch, path) => { setFilters(branch, path); };
+    root.__setPath = (path) => { setPath(path); };
+    root.__focusRef = (hash, name) => focusRef(hash, name);
+    root.__clearFilters = () => clearFilters();
     root.__destroy = () => {
       clearTimeout(timer);
       window.removeEventListener("resize", clampDetail);
       if (state.diff) { state.diff.destroy(); state.diff = null; }
     };
 
-    reset();
+    state.initialLoad = reset();
   }
 
   window.GitHistory = { mount, refresh: (root) => root?.__refresh?.() };

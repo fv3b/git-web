@@ -138,7 +138,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/stash" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.stash_push(
-            repo, data.get("message"), bool(data.get("include_untracked")),
+            repo, data.get("message"), bool(data.get("include_untracked")), data.get("paths"),
         )}
     if path == "/api/stash-apply" and method == "POST":
         repo = _repo_from(data, query)

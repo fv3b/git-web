@@ -24,6 +24,11 @@
       CM.highlightSpecialChars(),
       CM.highlightTrailingWhitespace(),
       CM.EditorView.lineWrapping,
+      CM.search({ top: true }),
+      CM.keymap.of(CM.searchKeymap),
+      CM.keymap.of([
+        { key: "Mod-d", run: CM.selectNextOccurrence },
+      ]),
       CM.unifiedMergeView({
         original: oldText, gutter: true, highlightChanges: true, mergeControls: false, allowInlineDiffs: false,
         diffConfig: (window.CM && window.CM.customMergeDiff) ? { override: window.CM.customMergeDiff } : undefined,

@@ -143,6 +143,7 @@ def repo_info(repo: Path) -> dict:
         "ahead": st["ahead"],
         "behind": st["behind"],
         "dirty": bool(st["staged"] or st["unstaged"] or st["conflicts"]),
+        "dirty_count": len({e["path"] for e in st["staged"] + st["unstaged"]} | set(st["conflicts"])),
         "remotes": remotes,
         "staged_count": len(st["staged"]),
         "unstaged_count": len(st["unstaged"]),
@@ -638,16 +639,23 @@ def stash_list(repo: Path) -> dict:
     return {"stashes": out}
 
 
-def stash_push(repo: Path, message: str | None, include_untracked: bool = False) -> dict:
+def stash_push(repo: Path, message: str | None, include_untracked: bool = False,
+               paths: list[str] | None = None) -> dict:
     st = status(repo)
     if not (st["staged"] or st["unstaged"] or st["conflicts"]):
         raise ApiError(400, "nothing_to_stash", "没有可贮藏的改动")
+    selected = [str(p) for p in (paths or []) if str(p).strip()]
+    if paths is not None and not selected:
+        raise ApiError(400, "no_paths", "没有选择要贮藏的文件")
     args = ["stash", "push"]
     if include_untracked:
         args.append("--include-untracked")
     msg = (message or "").strip()
     if msg:
         args.extend(["-m", msg])
+    if selected:
+        args.append("--")
+        args.extend(selected)
     run_git_text(repo, args)
     return {"stashes": stash_list(repo)["stashes"]}
 

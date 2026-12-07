@@ -1,45 +1,46 @@
-/* Stash view: list stashes, inspect changed files and diff, apply/pop/drop. */
+/* Stash detail view. The stash list lives in the Git sidebar. */
 (function () {
   "use strict";
-  const { get, post } = window.GitApi;
+  const { get } = window.GitApi;
   const esc = window.esc;
 
   function mount(root, repo, info, options) {
     const opts = options || {};
-    const state = { repo, info, stashes: [], selected: null, detail: null, diff: null, listW: 38 };
-    state.listW = window.GitSplit ? GitSplit.num("git-web.stashListW", 38) : 38;
+    const state = {
+      repo, info, ref: null, detail: null, diff: null,
+      sideW: window.GitSplit ? GitSplit.num("git-web.stashSideW", 40) : 40,
+      metaH: window.GitSplit ? GitSplit.num("git-web.stashMetaH", 36) : 36,
+    };
 
     root.innerHTML = `
       <div class="stash-view">
-        <div class="stash-head">
-          <b>贮藏</b>
-          <span id="stash-count" class="hint"></span>
-          <span class="sp"></span>
-          <button id="stash-new" class="btn small">贮藏当前改动</button>
-        </div>
-        <div class="stash-body">
-          <div class="stash-list" id="stash-list"></div>
-          <div class="split-v" id="stash-split-v" role="separator" aria-orientation="vertical" title="拖动调整贮藏列表 / 详情宽度"></div>
-          <div class="stash-detail">
-            <div class="stash-meta" id="stash-meta"><div class="hint pad">选择一条贮藏查看详情</div></div>
-            <div class="stash-files" id="stash-files"></div>
-            <div class="stash-diff" id="stash-diff"><div class="hint pad">选择文件查看差异</div></div>
-          </div>
+        <div class="stash-detail" id="stash-detail">
+          <div class="stash-meta" id="stash-meta"><div class="hint pad">选择左侧贮藏查看详情</div></div>
+          <div class="split-h" id="stash-meta-split" role="separator" aria-orientation="horizontal" title="拖动调整说明 / 文件列表高度"></div>
+          <div class="stash-files" id="stash-files"></div>
+          <div class="split-v" id="stash-side-split" role="separator" aria-orientation="vertical" title="拖动调整详情 / diff 宽度"></div>
+          <div class="stash-diff" id="stash-diff"><div class="hint pad">选择文件查看差异</div></div>
         </div>
       </div>`;
 
     const $ = (id) => root.querySelector("#" + id);
-    const body = root.querySelector(".stash-body");
+    const detailEl = $("stash-detail");
+    detailEl.style.setProperty("--stash-side-w", state.sideW + "%");
+    detailEl.style.setProperty("--stash-meta-h", state.metaH + "%");
 
     if (window.GitSplit) {
-      const saved = state.listW;
-      body.style.setProperty("--stash-list-w", saved + "%");
-      GitSplit.drag($("stash-split-v"), (ev) => {
-        const r = body.getBoundingClientRect();
-        const pct = GitSplit.clamp(((ev.clientX - r.left) / Math.max(1, r.width)) * 100, 24, 62);
-        body.style.setProperty("--stash-list-w", pct + "%");
-        state.listW = pct;
-      }, () => GitSplit.save("git-web.stashListW", state.listW));
+      GitSplit.drag($("stash-side-split"), (ev) => {
+        const r = detailEl.getBoundingClientRect();
+        const pct = GitSplit.clamp(((ev.clientX - r.left) / Math.max(1, r.width)) * 100, 24, 68);
+        state.sideW = pct;
+        detailEl.style.setProperty("--stash-side-w", pct + "%");
+      }, () => GitSplit.save("git-web.stashSideW", state.sideW));
+      GitSplit.drag($("stash-meta-split"), (ev) => {
+        const r = detailEl.getBoundingClientRect();
+        const pct = GitSplit.clamp(((ev.clientY - r.top) / Math.max(1, r.height)) * 100, 18, 72);
+        state.metaH = pct;
+        detailEl.style.setProperty("--stash-meta-h", pct + "%");
+      }, () => GitSplit.save("git-web.stashMetaH", state.metaH));
     }
 
     function fmtDate(iso) {
@@ -55,65 +56,19 @@
       return text.replace(/^On .*?: /, "").replace(/^WIP on .*?: /, "") || "（无说明）";
     }
 
-    function renderList() {
-      const list = $("stash-list");
-      list.replaceChildren();
-      $("stash-count").textContent = state.stashes.length ? `${state.stashes.length} 条` : "";
-      if (!state.stashes.length) {
-        list.innerHTML = `<div class="hint pad">没有贮藏</div>`;
-        return;
-      }
-      for (const s of state.stashes) {
-        const row = document.createElement("div");
-        row.className = "stash-row" + (state.selected === s.ref ? " on" : "");
-        row.title = cleanMessage(s.message);
-        row.innerHTML = `<span class="stash-ref">${esc(s.ref)}</span>
-          <span class="stash-msg">${esc(cleanMessage(s.message))}</span>
-          <span class="stash-date">${esc(fmtDate(s.date))}</span>`;
-        row.onclick = () => select(s.ref);
-        row.oncontextmenu = (e) => {
-          e.preventDefault();
-          if (!window.GitCtx) return;
-          GitCtx.menu(e, [
-            { label: "应用", run: () => applyStash(s.ref, false) },
-            { label: "弹出", run: () => applyStash(s.ref, true) },
-            null,
-            { label: "复制引用", run: () => GitCtx.copy(s.ref) },
-            { label: "删除…", danger: true, run: () => dropStash(s.ref) },
-          ]);
-        };
-        list.appendChild(row);
-      }
-    }
-
-    async function refresh(keep) {
-      try {
-        const data = await get("/api/stashes", { repo });
-        state.stashes = data.stashes || [];
-        if (keep && state.selected && state.stashes.some((s) => s.ref === state.selected)) {
-          renderList();
-          return;
-        }
-        renderList();
-        if (state.stashes.length) select(state.stashes[0].ref);
-        else clearDetail();
-      } catch (e) {
-        $("stash-list").innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
-      }
-    }
-
-    function clearDetail() {
-      state.selected = null;
+    function clear() {
+      state.ref = null;
       state.detail = null;
       if (state.diff) { state.diff.destroy(); state.diff = null; }
-      $("stash-meta").innerHTML = `<div class="hint pad">没有贮藏</div>`;
+      $("stash-meta").innerHTML = `<div class="hint pad">选择左侧贮藏查看详情</div>`;
       $("stash-files").replaceChildren();
       $("stash-diff").innerHTML = `<div class="hint pad">选择文件查看差异</div>`;
     }
 
-    async function select(ref) {
-      state.selected = ref;
-      renderList();
+    async function select(ref, quiet) {
+      if (!ref) { clear(); return; }
+      if (quiet && state.ref === ref && state.detail) return;
+      state.ref = ref;
       const meta = $("stash-meta");
       const files = $("stash-files");
       const diff = $("stash-diff");
@@ -133,9 +88,9 @@
             <button class="btn small" id="stash-pop">弹出</button>
             <button class="btn small danger" id="stash-drop">删除…</button>
           </div>`;
-        $("stash-apply").onclick = () => applyStash(d.ref, false);
-        $("stash-pop").onclick = () => applyStash(d.ref, true);
-        $("stash-drop").onclick = () => dropStash(d.ref);
+        $("stash-apply").onclick = () => opts.onApply && opts.onApply(d.ref, false);
+        $("stash-pop").onclick = () => opts.onApply && opts.onApply(d.ref, true);
+        $("stash-drop").onclick = () => opts.onDrop && opts.onDrop(d.ref);
         for (const f of d.files || []) {
           const row = document.createElement("button");
           row.className = "commit-file-row";
@@ -177,38 +132,13 @@
       }
     }
 
-    async function applyStash(ref, pop) {
-      try {
-        await post("/api/stash-apply", { repo, ref, pop });
-        window.GitWeb.toast(pop ? "已弹出贮藏" : "已应用贮藏");
-        if (opts.onChanged) opts.onChanged();
-        await refresh(true);
-      } catch (e) {
-        window.GitWeb.toast((pop ? "弹出" : "应用") + "失败：" + e.message, "err");
-        if (opts.onChanged) opts.onChanged();
-      }
-    }
-
-    async function dropStash(ref) {
-      if (!confirm(`删除 ${ref}？删除后不可恢复。`)) return;
-      try {
-        await post("/api/stash-drop", { repo, ref });
-        window.GitWeb.toast("已删除贮藏 " + ref);
-        state.selected = null;
-        await refresh(false);
-        if (opts.onChanged) opts.onChanged();
-      } catch (e) {
-        window.GitWeb.toast("删除失败：" + e.message, "err");
-      }
-    }
-
-    $("stash-new").onclick = () => { if (opts.onCreate) opts.onCreate(); };
-    root.__refresh = () => refresh(true);
+    root.__select = (ref, quiet) => select(ref, quiet);
+    root.__clear = clear;
+    root.__refresh = () => { if (state.ref) select(state.ref); else clear(); };
     root.__destroy = () => {
       if (state.diff) { state.diff.destroy(); state.diff = null; }
     };
-    refresh(false);
   }
 
-  window.GitStashView = { mount, refresh: (root) => root?.__refresh?.() };
+  window.GitStashView = { mount };
 })();

@@ -60,6 +60,9 @@
     t._h = setTimeout(() => { t.style.opacity = "0"; }, 2600);
     send("toast", { message: msg, kind: kind || "" });
   }
+  function notify(msg) {
+    send("alert", { message: msg });
+  }
   function showError(msg) {
     const b = $("err-banner");
     if (!b) return;
@@ -167,6 +170,11 @@
     return null;
   }
   function makeEditExtensions() {
+    const redoBinding = (CM.historyKeymap || []).find((b) => b && (b.key === "Mod-y" || b.mac === "Mod-Shift-z"));
+    const redo = redoBinding && redoBinding.run;
+    const extra = [];
+    if (redo) extra.push({ key: "Mod-Shift-z", run: redo }, { key: "Ctrl-Shift-z", run: redo });
+    extra.push({ key: "Mod-d", run: CM.selectNextOccurrence });
     return [
       CM.lineNumbers(),
       CM.history(),
@@ -182,6 +190,9 @@
       CM.EditorView.lineWrapping,
       CM.rectangularSelection(),
       CM.dropCursor(),
+      CM.search({ top: true }),
+      CM.keymap.of(CM.searchKeymap),
+      CM.keymap.of(extra),
       CM.keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { saveNow(); return true; } }]),
     ];
   }
@@ -475,7 +486,7 @@
     const check = preStat ? Promise.resolve(preStat) : statNow();
     return check.then((st) => {
       if (st && st.sha == null && !st.error) {
-        alert("磁盘上的文件已被删除/移动，不能保存。");
+        notify("磁盘上的文件已被删除/移动，不能保存。");
         return false;
       }
       return post("/api/save", { repo, path: cur.path, text: withEol(text) }).then((r) => {
@@ -496,7 +507,7 @@
   function saveNow() {
     if (!cur || !view || !buffer || !isDirty()) return Promise.resolve(false);
     return statNow().then((st) => {
-      if (st && st.sha == null && !st.error) { alert("磁盘上的文件已被删除/移动，不能保存。"); return false; }
+      if (st && st.sha == null && !st.error) { notify("磁盘上的文件已被删除/移动，不能保存。"); return false; }
       if (st && st.sha && buffer.diskSha && st.sha !== buffer.diskSha) { showConflict(); return false; }
       return doSave(st);
     });
@@ -573,7 +584,7 @@
   // conflict actions
   $("conf-reload").onclick = async () => {
     const t = await readDisk();
-    if (t == null) { alert("读取磁盘失败"); return; }
+    if (t == null) { notify("读取磁盘失败"); return; }
     buffer.text = t; buffer.savedText = t; buffer.diskSha = lastStat ? lastStat.sha : null;
     setText(t); markDirty(); hideConflict(); setDiskState("synced", "已同步");
     flashToast("已重新加载磁盘上的版本：未保存的修改已丢弃");
@@ -581,7 +592,7 @@
   $("conf-overwrite").onclick = () => doSave().then((ok) => { if (ok) hideConflict(); });
   $("conf-compare").onclick = async () => {
     const diskText = await readDisk();
-    if (diskText == null) { alert("读取磁盘失败"); return; }
+    if (diskText == null) { notify("读取磁盘失败"); return; }
     send("compare", { path: cur.path, oldText: diskText, newText: curText() });
   };
 

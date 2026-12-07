@@ -16,6 +16,7 @@
       sort: "status", q: "", diffEditor: null, diffPath: null, diffSection: "",
       listW: window.GitSplit ? GitSplit.num(LS_W, 52) : 52,
       stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
+      commitH: window.GitSplit ? GitSplit.num("git-web.statusCommitH", 76) : 76,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -58,6 +59,7 @@
             <div class="split-v" id="status-split-v" role="separator" aria-orientation="vertical" title="拖动调整列表与 diff 宽度"></div>
             <div class="status-diff" id="status-diff"><div class="hint pad">选择文件查看差异</div></div>
           </div>
+          <div class="split-h" id="status-commit-split" role="separator" aria-orientation="horizontal" title="拖动调整提交区高度"></div>
           <div class="status-commit">
             <div class="commit-avatar">我</div>
             <div class="commit-box">
@@ -76,10 +78,12 @@
     const $ = (id) => root.querySelector("#" + id);
     const bodyEl = $("status-body");
     const listsEl = $("status-lists");
+    const mainEl = root.querySelector(".status-main");
 
     function applySizes() {
       bodyEl.style.setProperty("--status-list-w", state.listW + "%");
       listsEl.style.setProperty("--staged-h", state.stagedH + "%");
+      mainEl.style.setProperty("--status-commit-h", state.commitH + "px");
     }
     applySizes();
 
@@ -217,7 +221,7 @@
         await post("/api/stage", { repo, paths: [f.path], mode });
         await refresh();
         if (opts.onChanged) opts.onChanged();
-        else window.GitWeb.refreshRepo().catch(() => {});
+        window.GitWeb.refreshRepo().catch(() => {});
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
     }
 
@@ -227,7 +231,7 @@
         await post("/api/stage", { repo, paths, mode });
         await refresh();
         if (opts.onChanged) opts.onChanged();
-        else window.GitWeb.refreshRepo().catch(() => {});
+        window.GitWeb.refreshRepo().catch(() => {});
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
     }
 
@@ -348,6 +352,12 @@
         state.stagedH = pct;
         listsEl.style.setProperty("--staged-h", pct + "%");
       }, () => GitSplit.save(LS_H, state.stagedH));
+      GitSplit.drag($("status-commit-split"), (ev) => {
+        const r = mainEl.getBoundingClientRect();
+        const h = GitSplit.clamp(r.bottom - ev.clientY, 60, 320);
+        state.commitH = h;
+        mainEl.style.setProperty("--status-commit-h", h + "px");
+      }, () => GitSplit.save("git-web.statusCommitH", state.commitH));
     }
 
     root.__refresh = async () => { await refresh(); loadRefs(); };

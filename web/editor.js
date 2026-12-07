@@ -26,6 +26,15 @@
         if (onState) onState(msg);
       } else if (msg.type === "toast") {
         window.GitWeb.toast(msg.message, msg.kind);
+      } else if (msg.type === "alert") {
+        const body = document.createElement("p");
+        body.className = "dialog-text";
+        body.textContent = String(msg.message || "");
+        window.GitWeb.showModal({
+          title: "提示",
+          body,
+          actions: [{ label: "关闭", onClick: () => window.GitWeb.hideModal() }],
+        });
       } else if (msg.type === "error") {
         if (onError) onError(msg.message);
       } else if (msg.type === "compare") {

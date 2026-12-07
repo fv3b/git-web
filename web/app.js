@@ -23,6 +23,7 @@
   let gitEl = null;
   window.GitWeb = {
     state, navigate, toast, refreshRepo, setDirty, showModal, hideModal,
+    dialog, confirm: confirmDialog, prompt: promptDialog,
     setGitLocation, refreshWorktree, openInWorktree,
   };
 
@@ -42,6 +43,8 @@
     clearTimeout(t._h);
     t._h = setTimeout(() => { t.style.opacity = "0"; }, 2600);
   }
+
+  let modalResolve = null;
 
   function showModal({ title, body, actions }) {
     const mask = $("modal-mask");
@@ -74,9 +77,77 @@
   function hideModal() {
     const mask = $("modal-mask");
     if (mask) mask.classList.remove("show");
+    if (modalResolve) {
+      const resolve = modalResolve;
+      modalResolve = null;
+      resolve(undefined);
+    }
+  }
+  function dialog({ title, body, actions }) {
+    return new Promise((resolve) => {
+      const finish = (value) => {
+        if (modalResolve !== finish) return;
+        modalResolve = null;
+        const mask = $("modal-mask");
+        if (mask) mask.classList.remove("show");
+        resolve(value);
+      };
+      modalResolve = finish;
+      showModal({
+        title,
+        body,
+        actions: (actions || []).map((act) => ({
+          ...act,
+          onClick: () => {
+            if (act.onClick) act.onClick();
+            const value = typeof act.getValue === "function" ? act.getValue() : act.value;
+            if (value !== undefined) finish(value);
+          },
+        })),
+      });
+    });
+  }
+  function confirmDialog(title, message, opts) {
+    const o = opts || {};
+    const body = document.createElement("p");
+    body.className = "dialog-text";
+    body.textContent = message || "";
+    return dialog({
+      title,
+      body,
+      actions: [
+        { label: "取消", value: false },
+        { label: o.okLabel || "确定", kind: o.danger ? "danger" : "primary", value: true },
+      ],
+    }).then((v) => v === true);
+  }
+  function promptDialog(title, label, value) {
+    const body = document.createElement("label");
+    body.className = "dialog-field";
+    const span = document.createElement("span");
+    span.textContent = label || "";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = value || "";
+    body.append(span, input);
+    setTimeout(() => input.focus(), 30);
+    return dialog({
+      title,
+      body,
+      actions: [
+        { label: "取消", value: null },
+        { label: "确定", kind: "primary", getValue: () => input.value.trim() || null },
+      ],
+    }).then((v) => (typeof v === "string" ? v : undefined));
   }
   $("modal-mask").addEventListener("click", (e) => { if (e.target === $("modal-mask")) hideModal(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hideModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { hideModal(); return; }
+    if (e.key === "Enter" && modalResolve) {
+      const primary = $("modal-box").querySelector(".modal-actions .btn.primary, .modal-actions .btn.danger");
+      if (primary) { e.preventDefault(); primary.click(); }
+    }
+  });
 
   function setViewButtons() {
     document.querySelectorAll("[data-view]").forEach((b) => {
@@ -148,10 +219,14 @@
     $("repo-name").textContent = state.info.name || state.repo;
     $("repo-path").textContent = state.repo;
     $("repo-branch").textContent = state.info.detached ? `detached at ${state.info.branch}` : state.info.branch;
-    const sync = [];
-    if (state.info.ahead) sync.push(`↑${state.info.ahead}`);
-    if (state.info.behind) sync.push(`↓${state.info.behind}`);
-    $("repo-sync").textContent = sync.join(" ");
+    const badges = $("repo-badges");
+    if (badges) {
+      badges.innerHTML = window.GitBadges ? GitBadges.html({
+        dirty: state.info.dirty_count,
+        ahead: state.info.ahead,
+        behind: state.info.behind,
+      }) : "";
+    }
     document.title = `${state.view === "git" ? "Git 管理" : "文件管理"} · ${state.info.name || "Git 工作台"}`;
     setViewButtons();
   }
