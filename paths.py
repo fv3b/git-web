@@ -29,13 +29,13 @@ def run_git_text(
     env = os.environ.copy()
     env.update(GIT_ENV)
     try:
+        # Read/write raw bytes: Windows text mode would translate CRLF and
+        # destroy CRCRLF content before we can normalize it.
         proc = subprocess.run(
             ["git", "-C", str(repo), *args],
-            input=input_text,
+            input=input_text.encode("utf-8") if input_text is not None else None,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            text=False,
             timeout=timeout,
             env=env,
             shell=False,
@@ -43,9 +43,9 @@ def run_git_text(
     except subprocess.TimeoutExpired as exc:
         raise ApiError(504, "git_timeout", f"git 超时（{timeout}s）：{' '.join(args)}") from exc
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
+        detail = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace").strip()
         raise ApiError(400, "git_failed", detail or "git 命令失败")
-    return proc.stdout
+    return proc.stdout.decode("utf-8", errors="replace")
 
 
 def run_git_bytes(

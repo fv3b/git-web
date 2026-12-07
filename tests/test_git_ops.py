@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -144,6 +145,25 @@ class GitOpsTests(unittest.TestCase):
             git_ops.git_edit_lines(repo, "a.txt", "stage", [2], [2])
             self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "1\t1\ta.txt\n")
 
+    def test_git_edit_lines_handles_crcrlf_without_doubling_lines(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_bytes(b"one\r\r\ntwo\r\r\nthree\r\r\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "crcrlf")
+            (repo / "a.txt").write_bytes(b"one\r\r\nTWO\r\r\nthree\r\r\n")
+            data = git_ops.file_hunks(repo, "a.txt", "unstaged")
+            self.assertEqual(len(data["hunks"]), 1)
+            self.assertEqual(len(data["hunks"][0]["rows"]), 4)
+            git_ops.git_edit_lines(repo, "a.txt", "stage", [2], [2])
+            index = subprocess.run(
+                ["git", "-C", str(repo), "cat-file", "blob", ":a.txt"],
+                capture_output=True,
+            ).stdout
+            self.assertEqual(index, b"one\r\r\nTWO\r\r\nthree\r\r\n")
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "1\t1\ta.txt\n")
+            self.assertEqual(git(repo, "diff", "--numstat"), "")
+
     def test_git_edit_lines_preserves_crlf_on_discard(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
@@ -286,6 +306,26 @@ class GitOpsTests(unittest.TestCase):
             self.assertIn("segments", ins_rows[0])
             self.assertNotIn("segments", ins_rows[1])
 
+    def test_inline_segments_keep_words_and_cjk_tokens_intact(self):
+        old = "- 联网搜索一律走已配置的 MCP 搜索工具，按 serper → tavily 顺延"
+        new = "- 搜索先读 DeepSeek 正文；缺细节用 deepseek_read"
+        old_parts, new_parts = git_ops._inline_segments(old, new)
+        old_equal = "".join(x["text"] for x in old_parts if not x["changed"])
+        old_changed = "".join(x["text"] for x in old_parts if x["changed"])
+        new_equal = "".join(x["text"] for x in new_parts if not x["changed"])
+        self.assertIn("搜索", old_equal)
+        self.assertIn("搜索", new_equal)
+        self.assertIn("联网", old_changed)
+        # Never match a fragment inside an identifier (ser/per from serper).
+        self.assertNotIn("ser", [x["text"] for x in old_parts if not x["changed"]])
+        self.assertNotIn("per", [x["text"] for x in old_parts if not x["changed"]])
+
+        old_parts, new_parts = git_ops._inline_segments("const x = fooBar;", "const x = fooBaz;")
+        old_equal = "".join(x["text"] for x in old_parts if not x["changed"])
+        old_changed = "".join(x["text"] for x in old_parts if x["changed"])
+        self.assertIn("fooBa", old_equal)
+        self.assertEqual(old_changed, "r")
+
     def test_open_folder_opens_parent_directory(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
@@ -398,7 +438,7 @@ class GitOpsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
             with mock.patch("paths.subprocess.run") as run:
-                run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+                run.return_value = mock.Mock(returncode=0, stdout=b"", stderr=b"")
                 from paths import run_git_text
                 run_git_text(repo, ["status"])
                 env = run.call_args.kwargs["env"]

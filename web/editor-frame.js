@@ -29,10 +29,21 @@
   let eol = "\n";
 
   function normText(t) {
-    return String(t == null ? "" : t).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    return String(t == null ? "" : t).replace(/\r+\n?/g, "\n");
   }
   function withEol(t) {
-    return eol === "\r\n" ? String(t).replace(/\n/g, "\r\n") : String(t);
+    return eol === "\n" ? String(t) : String(t).replace(/\n/g, eol);
+  }
+  function detectEol(text) {
+    const found = String(text).match(/\r+\n|\r(?!\n)|\n/g) || [];
+    if (!found.length) return "\n";
+    const counts = new Map();
+    for (const item of found) counts.set(item, (counts.get(item) || 0) + 1);
+    let best = "\n", bestCount = -1;
+    for (const [item, count] of counts) {
+      if (count > bestCount) { best = item; bestCount = count; }
+    }
+    return best;
   }
 
   const send = (type, payload = {}) => parent.postMessage({ source: "git-web-editor", type, ...payload }, "*");
@@ -588,7 +599,7 @@
         return;
       }
       const rawText = r.text;
-      eol = rawText.includes("\r\n") ? "\r\n" : "\n";
+      eol = detectEol(rawText);
       const text = normText(rawText);
       const bl = await post("/api/baselines", { repo, docs: [path] });
       const b = bl.baselines && bl.baselines[path] ? bl.baselines[path] : {};

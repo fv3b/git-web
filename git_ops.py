@@ -325,8 +325,8 @@ def baselines(repo: Path, rels: list[str]) -> dict:
             head_sha = None
         out[rel] = {
             "path": rel,
-            "head": head,
-            "index": idx,
+            "head": _normalize_newlines(head) if head is not None else None,
+            "index": _normalize_newlines(idx) if idx is not None else None,
             "head_sha": head_sha,
             "index_sha": index.get(rel),
         }
@@ -454,14 +454,27 @@ def rebuild_pick(base_lines: list, other_lines: list, from_line: int, to_line: i
     return "".join(out), picked
 
 
+_NEWLINE_RE = re.compile(r"\r+\n?")
+
+
+def _normalize_newlines(text: str) -> str:
+    """Collapse every run of CR/LF into one LF.
+
+    Tools on Windows can produce CRCRLF (a CR plus a CRLF).  The old
+    ``replace(CRLF, LF).replace(CR, LF)`` turned it into two line breaks,
+    doubling every line and making partial staging rewrite the whole file.
+    """
+    return _NEWLINE_RE.sub("\n", text)
+
+
 def _uniform_eol(data: bytes) -> str | None:
-    if not data:
+    breaks = re.findall(rb"\r+\n|\r(?!\n)|\n", data)
+    if not breaks:
         return None
-    crlf = data.count(b"\r\n")
-    lf = data.count(b"\n") - crlf
-    cr = data.count(b"\r") - crlf
-    kinds = [eol for eol, count in (("\r\n", crlf), ("\n", lf), ("\r", cr)) if count]
-    return kinds[0] if len(kinds) == 1 else None
+    first = breaks[0]
+    if all(item == first for item in breaks):
+        return first.decode("ascii")
+    return None
 
 
 def _canonical_eol(repo: Path, rel: str) -> str:
@@ -523,12 +536,15 @@ def _align_work_eol(repo: Path, rel: str, eol: str) -> str | None:
     if _looks_binary(data):
         return None
     work_eol = _uniform_eol(data)
-    if not work_eol or work_eol == eol:
+    if work_eol == eol:
         return None
-    if _git_normalizes_eol(repo, rel):
+    if b"\r" not in data and b"\n" not in data:
         return None
-    text = data.decode("utf-8", errors="replace")
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # Git normalizes only the standard LF/CRLF styles.  Mixed or CRCRLF files
+    # (the latter comes from some Windows writers) need an explicit rewrite.
+    if work_eol in ("\n", "\r\n") and eol in ("\n", "\r\n") and _git_normalizes_eol(repo, rel):
+        return None
+    text = _normalize_newlines(data.decode("utf-8", errors="replace"))
     if eol != "\n":
         text = text.replace("\n", eol)
     _atomic_write(path, text.encode("utf-8"))
@@ -545,7 +561,7 @@ def _write_index(repo: Path, rel: str, new_text: str, *, raw: bool = False,
     else:
         if eol is None:
             eol = _canonical_eol(repo, rel)
-        text = new_text.replace("\r\n", "\n").replace("\r", "\n")
+        text = _normalize_newlines(new_text)
         payload = text.replace("\n", eol) if eol != "\n" else text
     obj = run_git_bytes(
         repo,
@@ -559,10 +575,10 @@ def _write_index(repo: Path, rel: str, new_text: str, *, raw: bool = False,
 
 def git_stage_block(repo: Path, rel: str, work_text: str, from_line: int, to_line: int,
                     n_lines: int) -> str:
-    work_lines = work_text.splitlines(keepends=True)
+    work_lines = _normalize_newlines(work_text).splitlines(keepends=True)
     if len(work_lines) != n_lines:
         raise ApiError(400, "line_count_mismatch", "工作稿行数与服务端不一致，请刷新后重试")
-    index_text = git_index_content(repo, rel) or ""
+    index_text = _normalize_newlines(git_index_content(repo, rel) or "")
     index_lines = index_text.splitlines(keepends=True)
     new_text, picked = rebuild_pick(index_lines, work_lines, from_line, to_line)
     if not picked:
@@ -579,11 +595,12 @@ def git_stage_block(repo: Path, rel: str, work_text: str, from_line: int, to_lin
 
 def git_unstage_block(repo: Path, rel: str, from_line: int, to_line: int,
                       n_lines: int) -> str | None:
-    index_text = git_index_content(repo, rel)
-    if index_text is None:
+    index_raw = git_index_content(repo, rel)
+    if index_raw is None:
         raise ApiError(400, "nothing_staged", "这个文件没有已暂存的内容")
+    index_text = _normalize_newlines(index_raw)
     head_text = git_head_content(repo, rel)
-    head_lines = (head_text or "").splitlines(keepends=True)
+    head_lines = _normalize_newlines(head_text or "").splitlines(keepends=True)
     if len(head_lines) != n_lines:
         raise ApiError(400, "line_count_mismatch", "HEAD 版本行数不一致（HEAD 可能已变），请刷新后重试")
     new_text, picked = rebuild_pick(
@@ -629,13 +646,13 @@ def _splice_index(repo: Path, rel: str, action: str, base_start, base_end,
     head_text = git_head_content(repo, rel)
     if action == "stage":
         base_text = index_text or ""
-        work = text.replace("\r\n", "\n").replace("\r", "\n") if text is not None else ""
+        work = _normalize_newlines(text) if text is not None else ""
         other_text = work
     else:
         base_text = head_text or ""
         other_text = index_text or ""
-    base = base_text.splitlines(keepends=True)
-    other = other_text.splitlines(keepends=True)
+    base = _normalize_newlines(base_text).splitlines(keepends=True)
+    other = _normalize_newlines(other_text).splitlines(keepends=True)
     bs = _splice_range(base_start, "base_from", len(base))
     be = _splice_range(base_end, "base_to", len(base))
     os_ = _splice_range(other_start, "other_from", len(other))
@@ -681,7 +698,9 @@ def git_block(repo: Path, rel: str | None, action: str | None, from_line: int | 
     if from_line < 1 or to_line < from_line:
         raise ApiError(400, "bad_range", "行号参数不合法")
     if action == "stage":
-        work_text = text if text != "" else resolve_file(repo, rel).read_text(encoding="utf-8", errors="replace")
+        work_text = text if text != "" else _normalize_newlines(
+            resolve_file(repo, rel).read_text(encoding="utf-8", errors="replace", newline="")
+        )
         obj = git_stage_block(repo, rel, work_text, from_line, to_line, n_lines)
     else:
         obj = git_unstage_block(repo, rel, from_line, to_line, n_lines)
@@ -904,8 +923,8 @@ def stash_diff(repo: Path, ref: str | None, path: str | None) -> dict:
     binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
     return {
         "path": path,
-        "old_text": None if binary else old_text,
-        "new_text": None if binary else new_text,
+        "old_text": None if binary else _normalize_newlines(old_text),
+        "new_text": None if binary else _normalize_newlines(new_text),
         "binary": binary,
     }
 
@@ -1137,23 +1156,31 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
     binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
     return {
         "path": path,
-        "old_text": None if binary else old_text,
-        "new_text": None if binary else new_text,
+        "old_text": None if binary else _normalize_newlines(old_text),
+        "new_text": None if binary else _normalize_newlines(new_text),
         "binary": binary,
     }
 
 
 # ---------- hunk / line editing for the compact diff panel ----------
 
-def _inline_segments(old_text: str, new_text: str) -> tuple[list[dict], list[dict]]:
-    """Character-level highlights for one paired delete/add line.
+_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+|\s+|.", re.S)
 
-    Uses the same idea as the file-management merge view: LCS alignment over
-    characters, then mark only the non-equal spans.
+
+def _inline_segments(old_text: str, new_text: str) -> tuple[list[dict], list[dict]]:
+    """Highlights for one paired delete/add line.
+
+    Diff whole words / identifiers / CJK characters instead of raw bytes.
+    Raw character LCS would match ``ser`` inside ``serper`` with unrelated
+    path text, producing meaningless fragments; word-level tokens keep
+    identifiers intact, while a token with a small edit still gets a
+    character-level refinement.
     """
     if len(old_text) * len(new_text) > 200_000:
         return [{"text": old_text, "changed": True}], [{"text": new_text, "changed": True}]
-    sm = difflib.SequenceMatcher(a=old_text, b=new_text, autojunk=False)
+    old_tokens = _TOKEN_RE.findall(old_text)
+    new_tokens = _TOKEN_RE.findall(new_text)
+    sm = difflib.SequenceMatcher(a=old_tokens, b=new_tokens, autojunk=False)
     old_parts: list[dict] = []
     new_parts: list[dict] = []
 
@@ -1165,16 +1192,54 @@ def _inline_segments(old_text: str, new_text: str) -> tuple[list[dict], list[dic
         else:
             parts.append({"text": text, "changed": changed})
 
+    def add_char_pair(old: str, new: str) -> None:
+        cs = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+        for tag, i1, i2, j1, j2 in cs.get_opcodes():
+            if tag == "equal":
+                add(old_parts, old[i1:i2], False)
+                add(new_parts, new[j1:j2], False)
+            else:
+                if tag in ("replace", "delete"):
+                    add(old_parts, old[i1:i2], True)
+                if tag in ("replace", "insert"):
+                    add(new_parts, new[j1:j2], True)
+
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
-            add(old_parts, old_text[i1:i2], False)
-            add(new_parts, new_text[j1:j2], False)
+            add(old_parts, "".join(old_tokens[i1:i2]), False)
+            add(new_parts, "".join(new_tokens[j1:j2]), False)
             continue
+        if tag == "replace" and (i2 - i1) == (j2 - j1):
+            pairs = list(zip(old_tokens[i1:i2], new_tokens[j1:j2]))
+            similar = pairs and all(
+                difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio() >= 0.5
+                for a, b in pairs
+            )
+            if similar:
+                for a, b in pairs:
+                    add_char_pair(a, b)
+                continue
         if tag in ("replace", "delete"):
-            add(old_parts, old_text[i1:i2], True)
+            add(old_parts, "".join(old_tokens[i1:i2]), True)
         if tag in ("replace", "insert"):
-            add(new_parts, new_text[j1:j2], True)
-    return old_parts, new_parts
+            add(new_parts, "".join(new_tokens[j1:j2]), True)
+
+    def merge_space_gaps(parts: list[dict]) -> list[dict]:
+        # A deleted phrase often has spaces between its words.  Leaving the
+        # spaces unhighlighted makes the line look striped; merge them when
+        # changed text is on both sides.
+        i = 1
+        while i < len(parts) - 1:
+            part = parts[i]
+            if (not part["changed"] and part["text"].strip() == ""
+                    and parts[i - 1]["changed"] and parts[i + 1]["changed"]):
+                parts[i - 1]["text"] += part["text"] + parts[i + 1]["text"]
+                del parts[i:i + 2]
+                continue
+            i += 1
+        return parts
+
+    return merge_space_gaps(old_parts), merge_space_gaps(new_parts)
 
 
 def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tuple[int, int]]:
@@ -1192,9 +1257,7 @@ def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tup
     # first line, then treat the rest as pure additions; the old DP would
     # sometimes pair a later line and paint meaningless character fragments.
     if n == 1 or m == 1:
-        if similarity(old_lines[0], new_lines[0]) >= 0.2:
-            return [(0, 0)]
-        return []
+        return [(0, 0)]
 
     if n * m > 4000:
         return [(i, i) for i in range(min(n, m))]
@@ -1232,8 +1295,8 @@ def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tup
 
 
 def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
-    old = old_text.splitlines()
-    new = new_text.splitlines()
+    old = _normalize_newlines(old_text).splitlines()
+    new = _normalize_newlines(new_text).splitlines()
     sm = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
     rows: list[dict] = []
     changed: list[int] = []
@@ -1321,7 +1384,7 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
                 raw = f.read(BINARY_PROBE + 1)
             if _looks_binary(raw):
                 return {"path": rel, "mode": mode, "binary": True, "hunks": []}
-            work = path.read_text(encoding="utf-8", errors="replace")
+            work = _normalize_newlines(path.read_text(encoding="utf-8", errors="replace", newline=""))
         except OSError:
             work = ""
     index = git_index_content(repo, rel)
@@ -1488,7 +1551,7 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
         raise ApiError(400, "no_lines", "没有选择行")
     path = resolve_file(repo, rel, must_exist=False)
     raw_work = path.read_text(encoding="utf-8", errors="replace", newline="") if path.exists() and path.is_file() else ""
-    work = raw_work.replace("\r\n", "\n").replace("\r", "\n")
+    work = _normalize_newlines(raw_work)
     index = git_index_content(repo, rel)
     head = git_head_content(repo, rel)
     eol = _canonical_eol(repo, rel)
@@ -1500,8 +1563,8 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
         other_text = _text_or_empty(index)
         if index is None:
             raise ApiError(400, "nothing_staged", "这个文件没有已暂存的内容")
-    base = base_text.splitlines(keepends=True)
-    other = other_text.splitlines(keepends=True)
+    base = _normalize_newlines(base_text).splitlines(keepends=True)
+    other = _normalize_newlines(other_text).splitlines(keepends=True)
     result = _selected_change_lines(base, other, old_sel, new_sel, action)
     if action == "discard":
         if not result and index is None:
@@ -1523,7 +1586,7 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
                 write_eol = work_eol
             else:
                 write_eol = eol
-            out_text = result.replace("\r\n", "\n").replace("\r", "\n")
+            out_text = _normalize_newlines(result)
             if write_eol != "\n":
                 out_text = out_text.replace("\n", write_eol)
             _atomic_write(path, out_text.encode("utf-8"))
