@@ -9,6 +9,7 @@ import difflib
 import hashlib
 import os
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -148,20 +149,61 @@ def repo_info(repo: Path) -> dict:
     }
 
 
-def tree(repo: Path) -> list[dict]:
+def _is_hidden(rel: str, path: Path) -> bool:
+    if any(part.startswith(".") for part in rel.split("/")):
+        return True
+    if os.name == "nt":
+        try:
+            attrs = path.stat().st_file_attributes
+            return bool(attrs & stat.FILE_ATTRIBUTE_HIDDEN)
+        except (OSError, AttributeError):
+            return False
+    return False
+
+
+def _ignored_paths(repo: Path) -> set[str]:
+    try:
+        raw = run_git_text(repo, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"])
+        return {p for p in raw.split("\0") if p}
+    except ApiError:
+        return set()
+
+
+MAX_TREE_IGNORED = 2000
+
+
+class TreeResult(list):
+    def __init__(self, rows, ignored_truncated: bool = False):
+        super().__init__(rows)
+        self.ignored_truncated = ignored_truncated
+
+
+def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False) -> list[dict]:
     try:
         raw = run_git_text(repo, ["ls-files", "-z"])
         tracked = [p for p in raw.split("\0") if p]
     except ApiError:
         tracked = []
     st = {e["path"]: e["xy"] for e in _parse_status(repo)}
-    paths = set(tracked) | set(st.keys())
+    ignored = _ignored_paths(repo) if include_ignored else set()
+    paths = set(tracked) | set(st.keys()) | ignored
     out: list[dict] = []
+    ignored_shown = 0
+    ignored_truncated = False
     for rel in sorted(paths):
         path = repo.joinpath(*rel.split("/"))
-        size = path.stat().st_size if path.exists() and path.is_file() else 0
+        if not include_hidden and _is_hidden(rel, path):
+            continue
+        is_ignored = rel in ignored
+        if is_ignored:
+            ignored_shown += 1
+            if ignored_shown > MAX_TREE_IGNORED:
+                ignored_truncated = True
+                continue
+        size = 0
         binary = False
-        if path.exists() and path.is_file():
+        if not is_ignored and path.exists() and path.is_file():
+            size = path.stat().st_size
             try:
                 with path.open("rb") as f:
                     binary = _looks_binary(f.read(BINARY_PROBE))
@@ -171,11 +213,12 @@ def tree(repo: Path) -> list[dict]:
         out.append({
             "path": rel,
             "type": "file",
-            "status": _status_code(xy) if xy else "",
+            "status": "I" if is_ignored else (_status_code(xy) if xy else ""),
+            "ignored": is_ignored,
             "binary": binary,
             "size": size,
         })
-    return out
+    return TreeResult(out, ignored_truncated)
 
 
 def read_file(repo: Path, rel: str) -> dict:

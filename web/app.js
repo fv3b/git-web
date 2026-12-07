@@ -8,7 +8,7 @@
 
   const state = {
     repo: params.get("repo") || "",
-    view: params.get("view") === "history" ? "history" : "worktree",
+    view: params.get("view") === "history" ? "history" : (params.get("view") === "status" ? "status" : "worktree"),
     path: params.get("path") || "",
     info: null,
     current: null,
@@ -16,6 +16,8 @@
   let mountedRepo = null;
   let worktreeEl = null;
   let historyEl = null;
+  let historyPath = null;
+  let statusEl = null;
   window.GitWeb = { state, navigate, toast, refreshRepo, setDirty, showModal, hideModal };
 
   function esc(s) {
@@ -161,10 +163,21 @@
     };
   }
 
-  function home() {
+  function teardownViews() {
+    for (const el of [worktreeEl, historyEl, statusEl]) {
+      if (el && typeof el.__destroy === "function") {
+        try { el.__destroy(); } catch (e) {}
+      }
+    }
     mountedRepo = null;
     worktreeEl = null;
     historyEl = null;
+    historyPath = null;
+    statusEl = null;
+  }
+
+  function home() {
+    teardownViews();
     const wrap = document.createElement("div");
     wrap.className = "home";
     wrap.innerHTML = `
@@ -211,29 +224,43 @@
       return;
     }
     if (mountedRepo !== state.repo) {
+      teardownViews();
       mountedRepo = state.repo;
-      worktreeEl = null;
-      historyEl = null;
+    }
+    if (!worktreeEl) {
+      worktreeEl = document.createElement("div");
+      worktreeEl.className = "view-root";
+      window.GitWorktree.mount(worktreeEl, state.repo, state.info, state.path);
     }
     if (state.view === "history") {
-      if (!historyEl) {
+      if (!historyEl || historyPath !== state.path) {
+        if (historyEl && typeof historyEl.__destroy === "function") historyEl.__destroy();
         historyEl = document.createElement("div");
         historyEl.className = "view-root";
         window.GitHistory.mount(historyEl, state.repo, state.info, state.path);
+        historyPath = state.path;
       } else {
-        window.GitHistory.mount(historyEl, state.repo, state.info, state.path);
+        window.GitHistory.refresh(historyEl);
       }
-      $("app").replaceChildren(historyEl);
-    } else {
-      if (!worktreeEl) {
-        worktreeEl = document.createElement("div");
-        worktreeEl.className = "view-root";
-        window.GitWorktree.mount(worktreeEl, state.repo, state.info, state.path);
-      } else {
-        window.GitWorktree.refresh(worktreeEl);
-      }
-      $("app").replaceChildren(worktreeEl);
     }
+    if (state.view === "status") {
+      if (!statusEl) {
+        statusEl = document.createElement("div");
+        statusEl.className = "view-root";
+        window.GitStatusView.mount(statusEl, state.repo, state.info);
+      } else {
+        window.GitStatusView.refresh(statusEl);
+      }
+    }
+    const roots = [worktreeEl, historyEl, statusEl].filter(Boolean);
+    const app = $("app");
+    if (roots.length !== app.childElementCount || roots.some((x) => x.parentElement !== app)) {
+      app.replaceChildren(...roots);
+    }
+    worktreeEl.classList.toggle("hidden", state.view !== "worktree");
+    if (historyEl) historyEl.classList.toggle("hidden", state.view !== "history");
+    if (statusEl) statusEl.classList.toggle("hidden", state.view !== "status");
+    if (state.view === "worktree") window.GitWorktree.refresh(worktreeEl);
   }
 
   // header actions
@@ -264,7 +291,7 @@
   document.querySelectorAll("[data-view]").forEach((b) => {
     b.onclick = () => {
       const view = b.getAttribute("data-view");
-      navigate({ view });
+      navigate({ view, path: "" });
     };
   });
 

@@ -32,6 +32,35 @@ class GitOpsTests(unittest.TestCase):
             self.assertIn("a.txt", [x["path"] for x in st["staged"]])
             self.assertIn("a.txt", [x["path"] for x in st["unstaged"]])
 
+    def test_tree_hidden_and_ignored_toggles(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / ".secret").write_text("x", encoding="utf-8")
+            (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+            (repo / "ignored.txt").write_text("x", encoding="utf-8")
+            default = {r["path"] for r in git_ops.tree(repo)}
+            self.assertNotIn(".secret", default)
+            self.assertNotIn("ignored.txt", default)
+            hidden = {r["path"] for r in git_ops.tree(repo, include_hidden=True)}
+            self.assertIn(".secret", hidden)
+            ignored = {r["path"]: r for r in git_ops.tree(repo, include_hidden=True, include_ignored=True)}
+            self.assertEqual(ignored["ignored.txt"]["status"], "I")
+
+    def test_tree_caps_ignored_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / ".gitignore").write_text("*.log\n", encoding="utf-8")
+            (repo / "a.log").write_text("a", encoding="utf-8")
+            (repo / "b.log").write_text("b", encoding="utf-8")
+            old = git_ops.MAX_TREE_IGNORED
+            git_ops.MAX_TREE_IGNORED = 1
+            try:
+                rows = git_ops.tree(repo, include_ignored=True)
+            finally:
+                git_ops.MAX_TREE_IGNORED = old
+            self.assertTrue(rows.ignored_truncated)
+            self.assertEqual(sum(1 for r in rows if r["ignored"]), 1)
+
     def test_read_and_save_roundtrip(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

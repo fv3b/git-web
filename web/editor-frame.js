@@ -25,6 +25,7 @@
   let statTimer = null;
   let stageTimer = null;
   let composing = false;
+  let readonly = false;
   let eol = "\n";
 
   function normText(t) {
@@ -226,8 +227,8 @@
             if (c) {
               let btns;
               if (diffView === "staged") btns = "u";
-              else if (diffView === "unstaged") btns = "rs";
-              else if (u === null && s === null) btns = "rsu";
+              else if (diffView === "unstaged") btns = readonly ? "s" : "rs";
+              else if (u === null && s === null) btns = readonly ? "" : "rsu";
               else {
                 const [b1, b2] = sideRange(view.state.doc, c.fromB, c.toB);
                 const showU = rangesHit(u, b1, b2, "b");
@@ -323,7 +324,11 @@
     view = new CM.EditorView({
       state: CM.EditorState.create({
         doc: t,
-        extensions: [makeEditExtensions(), mergeExt, updateExt, stageInfoField, ...buildActionGutter()],
+        extensions: [
+          makeEditExtensions(),
+          ...(readonly ? [CM.EditorState.readOnly.of(true), CM.EditorView.editable.of(false)] : []),
+          mergeExt, updateExt, stageInfoField, ...buildActionGutter(),
+        ],
       }),
       parent: host,
     });
@@ -344,6 +349,7 @@
       return;
     }
     const ext = [
+      makeEditExtensions(),
       CM.unifiedMergeView({
         original: headText, gutter: true, highlightChanges: true, mergeControls: false, allowInlineDiffs: false,
         diffConfig: (window.CM && window.CM.customMergeDiff) ? { override: window.CM.customMergeDiff } : undefined,
@@ -363,9 +369,16 @@
     host.classList.add("dv-" + diffView);
     const sd = $("sb-dv");
     if (sd) {
-      sd.style.display = stagedPreview ? "" : "none";
-      sd.textContent = stagedPreview ? "暂存差异（只读预览：暂存区 ↔ HEAD）" : "";
+      if (readonly && !stagedPreview) {
+        sd.style.display = "";
+        sd.textContent = "只读 diff · ＋ 暂存这一处";
+      } else {
+        sd.style.display = stagedPreview ? "" : "none";
+        sd.textContent = stagedPreview ? "暂存差异（暂存区 ↔ HEAD）" : "";
+      }
     }
+    const sc = $("sb-shortcuts");
+    if (sc) sc.style.display = readonly ? "none" : "";
     if (stagedPreview) { renderStagedPreview(); return; }
     if (!view) { rebuildEditor(); return; }
     if (!swapBaseline(baselineTextFor(diffView, cur))) rebuildEditor();
@@ -546,10 +559,10 @@
       lastStat = { sha: r.sha, size: r.size, mtime_ns: r.mtime_ns };
       lastGit = { head: b.head_sha || null, index: {} };
       if (b.index_sha) lastGit.index[path] = b.index_sha;
-      rebuildEditor();
-      setDiskState("synced", "已同步");
-      startStatWatch();
-      send("ready", { path, binary: false });
+      applyDiffView();
+      if (readonly) setDiskState("", "只读");
+      else { setDiskState("synced", "已同步"); startStatWatch(); }
+      send("loaded", { path, binary: false });
     } catch (e) {
       showError("打开文件失败：" + e.message);
       host.innerHTML = "<div class='hint' style='padding:20px'>打开失败</div>";
@@ -581,6 +594,8 @@
     if (msg.type === "init") {
       repo = msg.repo;
       path = msg.path;
+      readonly = !!msg.readonly;
+      if (msg.view && ["all", "unstaged", "staged"].includes(msg.view)) diffView = msg.view;
       load();
     } else if (msg.type === "setDiffView") {
       setDiffView(msg.view);
@@ -597,6 +612,7 @@
   // small debug/QA hook (same-origin iframe only)
   window.__gitweb = {
     getView: () => view,
+    getPath: () => cur?.path,
     getDiff: () => diffView,
     save: () => saveNow(),
     setDiff: (v) => setDiffView(v),

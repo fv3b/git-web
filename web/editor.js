@@ -3,7 +3,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
 
-  function mountEditor(host, { repo, path, onDirty, onState, onError }) {
+  function mountEditor(host, { repo, path, readonly, view, onDirty, onState, onError }) {
     const frame = document.createElement("iframe");
     frame.className = "editor-frame";
     frame.src = "/web/editor-frame.html";
@@ -18,11 +18,8 @@
       const msg = ev.data || {};
       if (msg.source !== "git-web-editor") return;
       if (msg.type === "ready") {
-        if (!ready) {
-          ready = true;
-          send("init", { repo, path });
-          if (pendingDiff) send("setDiffView", { view: pendingDiff });
-        }
+        ready = true;
+        send("init", { repo, path, readonly: !!readonly, view: pendingDiff || view || "all" });
       } else if (msg.type === "dirty") {
         if (onDirty) onDirty(!!msg.dirty);
       } else if (msg.type === "saved" || msg.type === "changed" || msg.type === "binary") {

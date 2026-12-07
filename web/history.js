@@ -313,9 +313,15 @@
       timer = setTimeout(() => { state.q = search.value.trim(); reset(); }, 250);
     };
 
+    root.__refresh = () => { loadRefs(); return reload(); };
+    root.__destroy = () => {
+      clearTimeout(timer);
+      if (state.diff) { state.diff.destroy(); state.diff = null; }
+    };
+
     loadRefs();
     reset();
   }
 
-  window.GitHistory = { mount };
+  window.GitHistory = { mount, refresh: (root) => root?.__refresh?.() };
 })();

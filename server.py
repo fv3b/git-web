@@ -62,7 +62,14 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.repo_info(repo)}
     if path == "/api/tree" and method == "GET":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, "files": git_ops.tree(repo)}
+        hidden = (query.get("hidden") or ["0"])[0] in ("1", "true")
+        ignored = (query.get("ignored") or ["0"])[0] in ("1", "true")
+        files = git_ops.tree(repo, hidden, ignored)
+        return 200, {
+            "ok": True,
+            "files": files,
+            "ignored_truncated": bool(getattr(files, "ignored_truncated", False)),
+        }
     if path == "/api/status" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.status(repo)}

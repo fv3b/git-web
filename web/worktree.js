@@ -1,11 +1,24 @@
-/* Worktree view: file tree, editor tabs, commit panel. */
+/* File management view: file tree + editor/diff. Staging/commit lives in 文件状态. */
 (function () {
   "use strict";
   const { get, post } = window.GitApi;
   const esc = window.esc;
+  const LS_HIDDEN = "git-web.showHidden";
+  const LS_IGNORED = "git-web.showIgnored";
+
+  function readBool(key) { try { return localStorage.getItem(key) === "1"; } catch (e) { return false; } }
+  function writeBool(key, value) { try { localStorage.setItem(key, value ? "1" : "0"); } catch (e) {} }
 
   function mount(root, repo, info, initialPath) {
-    const state = { repo, info, files: [], tabs: [], active: null, filter: "", diffView: "all" };
+    const state = {
+      repo, info, files: [], tabs: [], active: null, filter: "",
+      mode: "changed",
+      showHidden: readBool(LS_HIDDEN),
+      showIgnored: readBool(LS_IGNORED),
+      ignoredTruncated: false,
+      openDirs: new Set(), closedDirs: new Set(),
+      diffView: "all",
+    };
     root.innerHTML = `
       <div class="worktree">
         <aside class="file-pane">
@@ -13,6 +26,15 @@
             <input id="file-filter" placeholder="过滤文件" autocomplete="off">
             <button id="btn-refresh-tree" class="icon-btn" title="刷新">↻</button>
             <button id="btn-new-file" class="icon-btn" title="新建文件">＋</button>
+          </div>
+          <div class="tree-toolbar">
+            <span class="mode-switch" id="file-mode">
+              <button data-mode="changed">改动文件</button><button data-mode="all">全部文件</button>
+            </span>
+            <span class="sp"></span>
+            <button class="icon-btn" id="tree-expand" title="全部展开">⊞</button>
+            <button class="icon-btn" id="tree-collapse" title="全部折叠">⊟</button>
+            <button class="icon-btn" id="tree-filter-menu" title="显示选项">⋯</button>
           </div>
           <div id="file-tree" class="file-tree"></div>
         </aside>
@@ -28,30 +50,33 @@
           </div>
           <div id="editor-host" class="editor-host"><div class="hint pad">选择左侧文件开始编辑</div></div>
         </section>
-        <footer class="commit-pane">
-          <div class="commit-head"><b>提交</b><span id="staged-count" class="hint"></span></div>
-          <div id="staged-list" class="staged-list"></div>
-          <textarea id="commit-message" placeholder="提交说明（只提交已暂存内容）"></textarea>
-          <div class="commit-actions">
-            <button id="btn-commit" class="btn primary">提交</button>
-            <span id="commit-hint" class="hint"></span>
-          </div>
-        </footer>
       </div>`;
 
     const $ = (id) => root.querySelector("#" + id);
     const tabsEl = $("doc-tabs");
     const host = $("editor-host");
+    const modeEl = $("file-mode");
+    const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
+
+    function modeButtons() {
+      modeEl.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-mode") === state.mode));
+    }
 
     function statusBadge(s) {
       if (!s) return "";
       return `<span class="st st-${s.toLowerCase()}">${esc(s)}</span>`;
     }
 
+    function visibleFiles() {
+      let files = state.files;
+      if (state.mode === "changed") files = files.filter((f) => f.status && f.status !== "I");
+      if (state.filter) files = files.filter((f) => f.path.toLowerCase().includes(state.filter));
+      return files;
+    }
+
     function buildTree(files) {
       const rootNode = { dirs: new Map(), files: [] };
       for (const f of files) {
-        if (state.filter && !f.path.toLowerCase().includes(state.filter)) continue;
         const parts = f.path.split("/");
         let node = rootNode;
         for (const part of parts.slice(0, -1)) {
@@ -63,20 +88,77 @@
       return rootNode;
     }
 
+    function defaultOpen(dirPath) {
+      if (state.active && state.active.startsWith(dirPath + "/")) return true;
+      const total = state.visibleTotal || 0;
+      if (state.mode === "changed") {
+        // Changed trees are small; expand everything until it gets noisy.
+        if (total <= 240) return true;
+        return dirPath.split("/").length <= 1;
+      }
+      // All files: tiny repos expand; otherwise stay collapsed until a file is opened.
+      return total <= 16;
+    }
+    function isOpen(dirPath) {
+      if (state.openDirs.has(dirPath)) return true;
+      if (state.closedDirs.has(dirPath)) return false;
+      return defaultOpen(dirPath);
+    }
+
+    function renderTree() {
+      const tree = $("file-tree");
+      const files = visibleFiles();
+      state.visibleTotal = files.length;
+      if (!files.length) {
+        let msg;
+        if (state.filter) msg = "没有匹配文件";
+        else if (state.mode === "changed" && currentInfo().dirty) msg = "改动都在隐藏或忽略文件里；点「⋯」调整显示选项";
+        else msg = state.mode === "changed" ? "没有改动文件" : "没有文件";
+        tree.innerHTML = `<div class="hint pad">${esc(msg)}</div>`;
+        return;
+      }
+      tree.replaceChildren(renderNode(buildTree(files), "", 0));
+      if (state.mode === "all" && state.ignoredTruncated) {
+        const note = document.createElement("div");
+        note.className = "tree-note";
+        note.textContent = `忽略文件太多，只显示前 2000 个`;
+        tree.appendChild(note);
+      }
+    }
+
+    function revealPath(path) {
+      if (!path) return;
+      const parts = path.split("/");
+      let changed = false;
+      for (let i = 1; i < parts.length; i++) {
+        const dir = parts.slice(0, i).join("/");
+        if (!state.openDirs.has(dir) || state.closedDirs.has(dir)) changed = true;
+        state.openDirs.add(dir);
+        state.closedDirs.delete(dir);
+      }
+      if (changed) renderTree();
+    }
+
     function renderNode(node, base, depth) {
       const wrap = document.createElement("div");
       for (const [name, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const dirPath = base ? base + "/" + name : name;
         const dir = document.createElement("div");
         dir.className = "tree-dir";
         const head = document.createElement("div");
         head.className = "tree-row dir-row";
         head.style.paddingLeft = `${8 + depth * 14}px`;
-        head.innerHTML = `<span class="twisty">▾</span><span class="fname">${esc(name)}</span>`;
+        const open = isOpen(dirPath);
+        head.innerHTML = `<span class="twisty">${open ? "▾" : "▸"}</span><span class="fname">${esc(name)}</span>`;
         const body = document.createElement("div");
-        body.appendChild(renderNode(child, base ? base + "/" + name : name, depth + 1));
+        if (!open) body.className = "closed";
+        body.appendChild(renderNode(child, dirPath, depth + 1));
         head.onclick = () => {
-          body.classList.toggle("closed");
-          head.querySelector(".twisty").textContent = body.classList.contains("closed") ? "▸" : "▾";
+          const now = isOpen(dirPath);
+          if (now) { state.closedDirs.add(dirPath); state.openDirs.delete(dirPath); }
+          else { state.openDirs.add(dirPath); state.closedDirs.delete(dirPath); }
+          head.querySelector(".twisty").textContent = now ? "▸" : "▾";
+          body.classList.toggle("closed", now);
         };
         dir.append(head, body);
         wrap.appendChild(dir);
@@ -88,7 +170,7 @@
         row.title = f.path;
         const name = f.path.split("/").pop();
         row.innerHTML = `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">bin</span>' : ""}`;
-        row.onclick = () => openFile(f.path);
+        row.onclick = (e) => openFile(f.path, e.ctrlKey || e.metaKey);
         row.oncontextmenu = (e) => { e.preventDefault(); fileMenu(e, f); };
         wrap.appendChild(row);
       }
@@ -96,27 +178,15 @@
     }
 
     async function refreshTree() {
-      const data = await get("/api/tree", { repo });
+      const data = await get("/api/tree", {
+        repo,
+        hidden: state.showHidden ? 1 : 0,
+        ignored: state.showIgnored ? 1 : 0,
+      });
       state.files = data.files || [];
-      const tree = $("file-tree");
-      tree.replaceChildren(renderNode(buildTree(state.files), "", 0));
-    }
-
-    async function refreshStatus() {
-      const st = await get("/api/status", { repo });
-      const list = $("staged-list");
-      list.replaceChildren();
-      for (const f of st.staged || []) {
-        const row = document.createElement("div");
-        row.className = "staged-row";
-        row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span><span class="fname">${esc(f.path)}</span>`;
-        list.appendChild(row);
-      }
-      const n = (st.staged || []).length;
-      $("staged-count").textContent = n ? `${n} 个文件` : "没有已暂存改动";
-      $("btn-commit").disabled = n === 0;
-      $("commit-hint").textContent = st.conflicts && st.conflicts.length ? `有冲突：${st.conflicts.join(", ")}` : "";
-      $("commit-hint").className = st.conflicts && st.conflicts.length ? "hint err" : "hint";
+      state.ignoredTruncated = !!data.ignored_truncated;
+      renderTree();
+      modeButtons();
     }
 
     function renderTabs() {
@@ -124,50 +194,85 @@
       for (const tab of state.tabs) {
         const el = document.createElement("div");
         el.className = "doc-tab" + (tab.path === state.active ? " active" : "");
+        el.title = tab.path;
+        el.setAttribute("role", "tab");
+        el.setAttribute("aria-selected", tab.path === state.active ? "true" : "false");
+        el.tabIndex = 0;
         el.innerHTML = `<span class="tab-name">${esc(tab.path)}</span><span class="tab-dot">●</span><span class="tab-x" title="关闭">×</span>`;
         el.querySelector(".tab-dot").style.display = tab.dirty ? "inline" : "none";
-        el.onclick = (e) => {
+        el.addEventListener("click", (e) => {
           if (e.target.classList.contains("tab-x")) { closeTab(tab.path); return; }
           activate(tab.path);
-        };
+        });
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(tab.path); }
+          if (e.key === "Delete") { e.preventDefault(); closeTab(tab.path); }
+        });
+        el.addEventListener("auxclick", (e) => {
+          if (e.button === 1) { e.preventDefault(); closeTab(tab.path); }
+        });
+        el.addEventListener("mousedown", (e) => {
+          if (e.button === 1) e.preventDefault();
+        });
         tabsEl.appendChild(el);
+        if (tab.path === state.active && tabsEl.clientWidth) {
+          const er = el.getBoundingClientRect();
+          const tr = tabsEl.getBoundingClientRect();
+          if (er.left < tr.left) tabsEl.scrollLeft += er.left - tr.left;
+          else if (er.right > tr.right) tabsEl.scrollLeft += er.right - tr.right;
+        }
       }
     }
 
     function activate(path) {
       state.active = path;
-      for (const tab of state.tabs) {
-        tab.panel.classList.toggle("active", tab.path === path);
-      }
+      for (const tab of state.tabs) tab.panel.classList.toggle("active", tab.path === path);
       renderTabs();
       const tab = state.tabs.find((t) => t.path === path);
       if (tab && tab.editor) tab.editor.setDiffView(state.diffView);
-      window.GitWeb.state.path = path;
     }
 
-    async function openFile(path) {
-      const exists = state.tabs.find((t) => t.path === path);
-      if (exists) { activate(path); return; }
-      if (!state.tabs.length) host.replaceChildren();
+    function createTab(path, index) {
       const panel = document.createElement("div");
       panel.className = "tab-panel";
       host.appendChild(panel);
       const tab = { path, panel, dirty: false, editor: null };
-      state.tabs.push(tab);
+      state.tabs.splice(index == null ? state.tabs.length : index, 0, tab);
       tab.editor = window.GitEditor.mountEditor(panel, {
         repo, path,
-        onDirty: (dirty) => { tab.dirty = dirty; renderTabs(); window.GitWeb.setDirty(state.tabs.some((t) => t.dirty)); },
+        onDirty: (dirty) => {
+          tab.dirty = dirty;
+          renderTabs();
+          window.GitWeb.setDirty(state.tabs.some((t) => t.dirty));
+        },
         onState: (msg) => {
           if (msg.type === "saved" || msg.type === "changed") {
             refreshTree().catch(() => {});
-            refreshStatus().catch(() => {});
             window.GitWeb.refreshRepo().catch(() => {});
           }
         },
         onError: (message) => window.GitWeb.toast(message, "err"),
       });
       activate(path);
-      refreshStatus().catch(() => {});
+      return tab;
+    }
+
+    async function openFile(path, forceNewTab) {
+      const exists = state.tabs.find((t) => t.path === path);
+      if (exists) { activate(path); revealPath(path); return; }
+      if (!state.tabs.length) { host.replaceChildren(); createTab(path); revealPath(path); return; }
+      const currentIndex = state.tabs.findIndex((t) => t.path === state.active);
+      const current = state.tabs[currentIndex];
+      if (!forceNewTab && current && !current.dirty) {
+        if (current.editor) current.editor.destroy();
+        current.panel.remove();
+        state.tabs.splice(currentIndex, 1);
+        createTab(path, currentIndex);
+        revealPath(path);
+        return;
+      }
+      createTab(path);
+      revealPath(path);
     }
 
     function closeTab(path) {
@@ -180,7 +285,7 @@
       state.tabs.splice(i, 1);
       if (state.active === path) {
         state.active = state.tabs.length ? state.tabs[Math.max(0, i - 1)].path : null;
-        if (state.active) activate(state.active);
+        if (state.active) { activate(state.active); revealPath(state.active); }
         else { host.innerHTML = `<div class="hint pad">选择左侧文件开始编辑</div>`; renderTabs(); window.GitWeb.setDirty(false); }
       } else renderTabs();
     }
@@ -202,6 +307,55 @@
       }
       document.body.appendChild(menu);
       setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
+    }
+
+    function filterMenu(e) {
+      const wrap = document.createElement("div");
+      wrap.className = "filter-menu";
+      const mk = (label, checked, onChange, note) => {
+        const row = document.createElement("label");
+        row.className = "filter-row";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = checked;
+        input.onchange = () => onChange(input.checked);
+        row.append(input, document.createTextNode(label));
+        if (note) {
+          const n = document.createElement("span");
+          n.className = "filter-note";
+          n.textContent = note;
+          row.appendChild(n);
+        }
+        return row;
+      };
+      wrap.append(
+        mk("显示隐藏文件", state.showHidden, (v) => {
+          state.showHidden = v; writeBool(LS_HIDDEN, v); refreshTree().catch((err) => window.GitWeb.toast(err.message, "err"));
+        }),
+        mk("显示 Git 忽略的文件", state.showIgnored, (v) => {
+          state.showIgnored = v; writeBool(LS_IGNORED, v); refreshTree().catch((err) => window.GitWeb.toast(err.message, "err"));
+          if (v && state.mode === "changed") window.GitWeb.toast("已开启；切到「全部文件」查看忽略文件");
+        }, "仅全部文件"),
+      );
+      const old = document.querySelector(".ctx-menu");
+      if (old) old.remove();
+      const menu = document.createElement("div");
+      menu.className = "ctx-menu filter-menu-wrap";
+      menu.style.left = e.clientX + "px";
+      menu.style.top = e.clientY + "px";
+      menu.appendChild(wrap);
+      document.body.appendChild(menu);
+      const onDoc = (ev) => { if (!menu.contains(ev.target)) close(); };
+      const onKey = (ev) => { if (ev.key === "Escape") close(); };
+      const close = () => {
+        menu.remove();
+        document.removeEventListener("click", onDoc, true);
+        document.removeEventListener("keydown", onKey);
+      };
+      setTimeout(() => {
+        document.addEventListener("click", onDoc, true);
+        document.addEventListener("keydown", onKey);
+      }, 0);
     }
 
     function fileMenu(e, f) {
@@ -226,7 +380,6 @@
 
     async function afterFileOp() {
       await refreshTree();
-      await refreshStatus();
       for (const tab of state.tabs) if (tab.editor) tab.editor.refresh();
       window.GitWeb.refreshRepo().catch(() => {});
       window.GitWeb.toast("已更新");
@@ -234,8 +387,7 @@
 
     $("file-filter").oninput = (e) => {
       state.filter = e.target.value.trim().toLowerCase();
-      const tree = $("file-tree");
-      tree.replaceChildren(renderNode(buildTree(state.files), "", 0));
+      renderTree();
     };
     $("btn-refresh-tree").onclick = () => afterFileOp();
     $("btn-new-file").onclick = () => {
@@ -247,24 +399,38 @@
       const tab = state.tabs.find((t) => t.path === state.active);
       if (tab && tab.editor) tab.editor.save();
     };
-    $("btn-commit").onclick = async () => {
-      const msg = $("commit-message").value;
-      if (!msg.trim()) { window.GitWeb.toast("先写提交说明", "err"); return; }
-      $("btn-commit").disabled = true;
-      try {
-        const r = await post("/api/commit", { repo, message: msg });
-        $("commit-message").value = "";
-        window.GitWeb.toast("已提交 " + r.hash.slice(0, 7));
-        await refreshTree();
-        await refreshStatus();
-        for (const tab of state.tabs) if (tab.editor) tab.editor.refresh();
-        window.GitWeb.refreshRepo().catch(() => {});
-      } catch (e) {
-        window.GitWeb.toast("提交失败：" + e.message, "err");
-      } finally {
-        $("btn-commit").disabled = false;
-      }
+    modeEl.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-mode]");
+      if (!b) return;
+      state.mode = b.getAttribute("data-mode");
+      state.openDirs.clear();
+      state.closedDirs.clear();
+      modeButtons();
+      refreshTree().catch((err) => window.GitWeb.toast(err.message, "err"));
+    });
+    $("tree-expand").onclick = () => {
+      state.openDirs.clear(); state.closedDirs.clear();
+      const walk = (node, base) => {
+        for (const [name, child] of node.dirs) {
+          const p = base ? base + "/" + name : name;
+          state.openDirs.add(p); walk(child, p);
+        }
+      };
+      walk(buildTree(visibleFiles()), "");
+      renderTree();
     };
+    $("tree-collapse").onclick = () => {
+      state.openDirs.clear(); state.closedDirs.clear();
+      const walk = (node, base) => {
+        for (const [name, child] of node.dirs) {
+          const p = base ? base + "/" + name : name;
+          state.closedDirs.add(p); walk(child, p);
+        }
+      };
+      walk(buildTree(visibleFiles()), "");
+      renderTree();
+    };
+    $("tree-filter-menu").onclick = (e) => { e.stopPropagation(); filterMenu(e); };
     $("diff-switch").addEventListener("click", (e) => {
       const b = e.target.closest("[data-dv]");
       if (!b) return;
@@ -273,15 +439,25 @@
       const tab = state.tabs.find((t) => t.path === state.active);
       if (tab && tab.editor) tab.editor.setDiffView(state.diffView);
     });
+    tabsEl.addEventListener("wheel", (e) => {
+      if (e.deltaY && tabsEl.scrollWidth > tabsEl.clientWidth) {
+        tabsEl.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
 
     root.__refresh = async () => {
+      renderTabs();
       await refreshTree();
-      await refreshStatus();
       for (const tab of state.tabs) if (tab.editor) tab.editor.refresh();
     };
 
+    root.__destroy = () => {
+      for (const tab of state.tabs) if (tab.editor) tab.editor.destroy();
+      state.tabs = [];
+    };
+
     refreshTree().then(() => {
-      refreshStatus();
       if (initialPath) openFile(initialPath);
     }).catch((e) => {
       root.innerHTML = `<div class="fatal"><b>加载文件树失败</b><p>${esc(e.message)}</p></div>`;
