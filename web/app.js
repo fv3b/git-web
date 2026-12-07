@@ -24,7 +24,7 @@
   let gitEl = null;
   window.GitWeb = {
     state, navigate, toast, refreshRepo, setDirty, showModal, hideModal,
-    dialog, confirm: confirmDialog, prompt: promptDialog,
+    dialog, confirm: confirmDialog, prompt: promptDialog, runTaskDialog,
     setGitLocation, refreshWorktree, openInWorktree,
     getTheme, setTheme: (theme) => applyTheme(theme, { persist: true }),
   };
@@ -85,36 +85,52 @@
   }
 
   let modalResolve = null;
+  let modalLocked = false;
+  let modalMaskLocked = false;
 
-  function showModal({ title, body, actions }) {
-    const mask = $("modal-mask");
-    const box = $("modal-box");
-    if (!mask || !box) return;
-    box.replaceChildren();
-    const h = document.createElement("h3");
-    h.textContent = title || "";
-    box.appendChild(h);
-    if (body) {
-      const p = document.createElement("div");
-      p.className = "modal-body";
-      if (typeof body === "string") p.innerHTML = body;
-      else p.appendChild(body);
-      box.appendChild(p);
-    }
-    const row = document.createElement("div");
-    row.className = "modal-actions";
+  function renderModalActions(row, actions) {
+    if (!row) return;
+    row.replaceChildren();
     for (const act of actions || []) {
       const b = document.createElement("button");
       b.className = "btn" + (act.kind ? " " + act.kind : "");
       b.textContent = act.label;
+      if (act.disabled) b.disabled = true;
       b.onclick = () => { if (act.onClick) act.onClick(); };
       row.appendChild(b);
     }
+  }
+
+  function showModal({ title, body, actions, locked }) {
+    const mask = $("modal-mask");
+    const box = $("modal-box");
+    if (!mask || !box) return null;
+    box.replaceChildren();
+    const h = document.createElement("h3");
+    h.textContent = title || "";
+    box.appendChild(h);
+    let bodyEl = null;
+    if (body) {
+      bodyEl = document.createElement("div");
+      bodyEl.className = "modal-body";
+      if (typeof body === "string") bodyEl.innerHTML = body;
+      else bodyEl.appendChild(body);
+      box.appendChild(bodyEl);
+    }
+    const row = document.createElement("div");
+    row.className = "modal-actions";
+    renderModalActions(row, actions);
     box.appendChild(row);
     mask.classList.add("show");
+    modalLocked = !!locked;
+    modalMaskLocked = false;
     setTimeout(() => { const f = box.querySelector("input,textarea,button"); if (f) f.focus(); }, 30);
+    return { box, body: bodyEl, actions: row };
   }
-  function hideModal() {
+  function hideModal(force) {
+    if (modalLocked && !force) return;
+    modalLocked = false;
+    modalMaskLocked = false;
     const mask = $("modal-mask");
     if (mask) mask.classList.remove("show");
     if (modalResolve) {
@@ -122,6 +138,103 @@
       modalResolve = null;
       resolve(undefined);
     }
+  }
+
+  /* One dialog for actions that need a visible loading phase: optional
+     confirm -> spinner + progress -> auto-close on success, or keep the
+     dialog open with the real error on failure. */
+  function runTaskDialog(opts) {
+    const o = opts || {};
+    const body = document.createElement("div");
+    body.className = "task-dialog";
+    const line = document.createElement("div");
+    line.className = "task-line";
+    const text = document.createElement("span");
+    text.className = "task-text";
+    text.textContent = o.message || "";
+    line.appendChild(text);
+    body.appendChild(line);
+    const errBox = document.createElement("div");
+    errBox.className = "task-error";
+    errBox.hidden = true;
+    body.appendChild(errBox);
+
+    let running = false;
+    const modal = showModal({
+      title: o.title || "",
+      body,
+      actions: o.confirmLabel ? [
+        { label: o.cancelLabel || "取消", onClick: () => hideModal(true) },
+        { label: o.confirmLabel, kind: "primary", onClick: () => start() },
+      ] : [],
+    });
+
+    function setRunning(label) {
+      running = true;
+      modalLocked = true;
+      errBox.hidden = true;
+      let spin = line.querySelector(".task-spinner");
+      if (!spin) {
+        spin = document.createElement("span");
+        spin.className = "task-spinner";
+        line.prepend(spin);
+      }
+      text.textContent = label || o.runningText || "处理中…";
+      renderModalActions(modal && modal.actions, [
+        { label: o.runningLabel || "处理中…", kind: "primary", disabled: true },
+      ]);
+    }
+
+    function setProgress(message) {
+      if (!running || !message) return;
+      text.textContent = message;
+    }
+
+    function fail(err) {
+      running = false;
+      modalLocked = false;
+      modalMaskLocked = true;
+      const spin = line.querySelector(".task-spinner");
+      if (spin) spin.remove();
+      const failText = typeof o.failMessage === "function" ? o.failMessage(err) : o.failMessage;
+      text.textContent = failText || "操作没有完成。";
+      errBox.hidden = false;
+      errBox.replaceChildren();
+      const title = document.createElement("b");
+      title.textContent = typeof o.failTitle === "function"
+        ? o.failTitle(err)
+        : (o.failTitle || ((o.title || "操作") + "失败"));
+      const detail = document.createElement("span");
+      detail.textContent = err && err.message ? err.message : String(err || "未知错误");
+      errBox.append(title, detail);
+      renderModalActions(modal && modal.actions, [
+        { label: "关闭", onClick: () => hideModal(true) },
+      ]);
+      setTimeout(() => {
+        const first = modal && modal.actions && modal.actions.querySelector("button");
+        if (first) first.focus();
+      }, 0);
+    }
+
+    async function start() {
+      if (running) return;
+      setRunning();
+      try {
+        await o.task({ progress: setProgress });
+      } catch (err) {
+        fail(err);
+        return;
+      }
+      modalLocked = false;
+      hideModal(true);
+      if (o.successToast) toast(o.successToast);
+      if (o.onSuccess) {
+        try { await o.onSuccess(); } catch (e) { toast("操作成功，但刷新页面失败：" + e.message, "err"); }
+      }
+    }
+
+    if (!o.confirmLabel) start();
+    return { close: () => hideModal(true) };
   }
   function dialog({ title, body, actions }) {
     return new Promise((resolve) => {
@@ -180,7 +293,11 @@
       ],
     }).then((v) => (typeof v === "string" ? v : undefined));
   }
-  $("modal-mask").addEventListener("click", (e) => { if (e.target === $("modal-mask")) hideModal(); });
+  $("modal-mask").addEventListener("click", (e) => {
+    if (e.target !== $("modal-mask")) return;
+    if (modalMaskLocked) return;
+    hideModal();
+  });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { hideModal(); return; }
     if (e.key === "Enter" && modalResolve) {

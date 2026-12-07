@@ -18,6 +18,7 @@
       stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
       commitH: window.GitSplit ? GitSplit.num("git-web.statusCommitH", 76) : 76,
       hunks: null, hunkToken: 0, refreshToken: 0, generating: false,
+      pendingCommit: null,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -151,6 +152,43 @@
       return row;
     }
 
+    function refreshCommitUi() {
+      const commitBtn = $("status-commit");
+      const pushBtn = $("status-commit-push");
+      const genBtn = $("status-gen");
+      const hint = $("status-commit-hint");
+      const pending = state.pendingCommit;
+      if (commitBtn) {
+        commitBtn.disabled = state.staged.length === 0;
+        commitBtn.textContent = pending === "commit" ? "生成后提交" : "提交";
+        commitBtn.classList.toggle("pending", pending === "commit");
+        commitBtn.title = pending === "commit"
+          ? "生成完成后自动提交；再点一次取消"
+          : "提交已暂存文件";
+      }
+      if (pushBtn) {
+        pushBtn.disabled = state.staged.length === 0 || !(currentInfo().remotes || []).length;
+        pushBtn.textContent = pending === "push" ? "生成后提交并推送" : "提交并推送";
+        pushBtn.classList.toggle("pending", pending === "push");
+        pushBtn.title = pending === "push"
+          ? "生成完成后自动提交并推送；再点一次取消"
+          : "提交已暂存文件并推送";
+      }
+      if (genBtn) {
+        genBtn.disabled = state.generating || state.staged.length === 0;
+        genBtn.textContent = state.generating ? "生成中…" : "生成提交日志";
+      }
+      if (hint) {
+        if (state.generating && pending) {
+          hint.textContent = pending === "push"
+            ? "生成完成后自动提交并推送（再点一次取消）"
+            : "生成完成后自动提交（再点一次取消）";
+        } else {
+          hint.textContent = state.staged.length ? `${state.staged.length} 个文件将进入本次提交` : "先暂存文件";
+        }
+      }
+    }
+
     function renderLists() {
       const staged = rowsFor("staged");
       const unstaged = rowsFor("unstaged");
@@ -163,11 +201,7 @@
       $("status-summary").textContent = `${state.staged.length} 已暂存 · ${state.unstaged.length} 未暂存`;
       $("staged-check").checked = state.staged.length > 0 && staged.length === state.staged.length;
       $("unstaged-check").checked = false;
-      $("status-commit").disabled = state.staged.length === 0;
-      $("status-commit-push").disabled = state.staged.length === 0 || !(currentInfo().remotes || []).length;
-      $("status-gen").disabled = state.generating || state.staged.length === 0;
-      const hint = $("status-commit-hint");
-      if (hint) hint.textContent = state.staged.length ? `${state.staged.length} 个文件将进入本次提交` : "先暂存文件";
+      refreshCommitUi();
       if (opts.onCount) opts.onCount(dirtyCount());
     }
 
@@ -408,8 +442,8 @@
       if (!state.staged.length) { window.GitWeb.toast("先暂存文件再生成日志", "err"); return; }
       if (state.generating) return;
       state.generating = true;
-      const btn = $("status-gen");
-      if (btn) { btn.disabled = true; btn.textContent = "生成中…"; }
+      state.pendingCommit = null;
+      refreshCommitUi();
       try {
         const r = await post("/api/commit-message", { repo });
         if (!r.message) throw new Error("Agent 没有返回提交日志");
@@ -417,40 +451,94 @@
         window.GitWeb.toast("已生成提交日志");
       } catch (e) {
         fillMessage(localLog());
-        window.GitWeb.toast("Agent 生成失败，已用文件摘要", "err");
+        window.GitWeb.toast(
+          state.pendingCommit ? "Agent 生成失败，已用文件摘要；将继续自动提交" : "Agent 生成失败，已用文件摘要",
+          "err",
+        );
       } finally {
         state.generating = false;
-        if (btn) {
-          btn.disabled = state.staged.length === 0;
-          btn.textContent = "生成提交日志";
+        const pending = state.pendingCommit;
+        state.pendingCommit = null;
+        refreshCommitUi();
+        if (pending && !state.staged.length) {
+          window.GitWeb.toast("已暂存文件已变化，自动提交已取消", "err");
+        } else if (pending && !$("status-message").value.trim()) {
+          window.GitWeb.toast("没有生成提交说明，自动提交已取消", "err");
+        } else if (pending) {
+          commit(pending === "push", { auto: true });
         }
       }
     }
 
-    async function commit(pushAfter) {
+    async function commit(pushAfter, options) {
+      const o = options || {};
+      if (state.generating) {
+        if (pushAfter && !(currentInfo().remotes || []).length) {
+          window.GitWeb.toast("没有配置远程", "err");
+          return;
+        }
+        const next = pushAfter ? "push" : "commit";
+        state.pendingCommit = state.pendingCommit === next ? null : next;
+        refreshCommitUi();
+        if (state.pendingCommit === "push") {
+          window.GitWeb.toast("生成完成后自动提交并推送；再点一次取消");
+        } else if (state.pendingCommit === "commit") {
+          window.GitWeb.toast("生成完成后自动提交；再点一次取消");
+        } else {
+          window.GitWeb.toast("已取消自动提交");
+        }
+        return;
+      }
       const message = $("status-message").value;
       if (!message.trim()) { window.GitWeb.toast("先写提交说明", "err"); return; }
+      if (pushAfter) {
+        const remotes = currentInfo().remotes || [];
+        const remote = remotes.includes("origin") ? "origin" : remotes[0];
+        if (!remote) { window.GitWeb.toast("没有配置远程", "err"); return; }
+        const branch = currentInfo().branch;
+        window.GitWeb.runTaskDialog({
+          title: "提交并推送",
+          message: `提交当前已暂存内容，并推送到 ${remote}/${branch}。`,
+          confirmLabel: o.auto ? "" : "提交并推送",
+          runningText: "正在提交…",
+          runningLabel: "处理中…",
+          task: async ({ progress }) => {
+            const r = await post("/api/commit", { repo, message });
+            $("status-message").value = "";
+            progress(`已提交 ${r.hash.slice(0, 7)}，正在推送到 ${remote}/${branch}…`);
+            try {
+              await post("/api/push", { repo, remote, branch });
+            } catch (e) {
+              e.phase = "push";
+              try { await refresh(); } catch (_) {}
+              afterChange();
+              throw e;
+            }
+          },
+          successToast: "已提交并推送",
+          failTitle: (e) => e.phase === "push" ? "已提交，但推送失败" : "提交失败",
+          failMessage: (e) => e.phase === "push"
+            ? "提交已经成功，但推送没有完成。"
+            : "提交没有完成。",
+          onSuccess: async () => {
+            await refresh();
+            afterChange();
+          },
+        });
+        return;
+      }
       $("status-commit").disabled = true;
       $("status-commit-push").disabled = true;
       try {
         const r = await post("/api/commit", { repo, message });
         $("status-message").value = "";
         window.GitWeb.toast("已提交 " + r.hash.slice(0, 7));
-        if (pushAfter) {
-          try {
-            const remotes = currentInfo().remotes || [];
-            const remote = remotes.includes("origin") ? "origin" : remotes[0];
-            await post("/api/push", { repo, remote, branch: currentInfo().branch });
-            window.GitWeb.toast("已提交并推送");
-          } catch (e) { window.GitWeb.toast("已提交，但推送失败：" + e.message, "err"); }
-        }
         await refresh();
         afterChange();
       } catch (e) {
         window.GitWeb.toast("提交失败：" + e.message, "err");
       } finally {
-        $("status-commit").disabled = state.staged.length === 0;
-        $("status-commit-push").disabled = state.staged.length === 0 || !(currentInfo().remotes || []).length;
+        refreshCommitUi();
       }
     }
 

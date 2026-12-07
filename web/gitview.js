@@ -330,39 +330,53 @@
       }
     }
 
-    async function fetchRemote(remote) {
-      try {
-        await post("/api/fetch", { repo, remote });
-        window.GitWeb.toast("已抓取 " + remote);
-        await window.GitWeb.refreshRepo();
-        await refreshSidebar();
-        if (historyPane && historyPane.__refresh) historyPane.__refresh();
-      } catch (e) {
-        window.GitWeb.toast("抓取失败：" + e.message, "err");
-      }
+    function fetchRemote(remote) {
+      window.GitWeb.runTaskDialog({
+        title: "抓取",
+        message: `从 ${remote} 抓取远程状态，只更新远程引用，不合并到本地分支。`,
+        runningText: `正在从 ${remote} 抓取…`,
+        runningLabel: "抓取中…",
+        task: () => post("/api/fetch", { repo, remote }),
+        successToast: "已抓取 " + remote,
+        failTitle: "抓取失败",
+        failMessage: `没有抓到 ${remote} 的最新状态。`,
+        onSuccess: async () => {
+          await window.GitWeb.refreshRepo();
+          await refreshSidebar();
+          if (historyPane && historyPane.__refresh) historyPane.__refresh();
+        },
+      });
     }
 
-    async function syncAction(kind) {
+    function syncAction(kind) {
       const label = kind === "push" ? "推送" : "拉取";
       const remotes = currentInfo().remotes || [];
       if (!remotes.length) return;
       const remote = remotes.includes("origin") ? "origin" : remotes[0];
       const branch = currentInfo().branch || "当前分支";
-      const text = kind === "pull"
-        ? `从 ${remote}/${branch} 拉取到本地 ${branch}？`
-        : `把本地 ${branch} 推送到 ${remote}/${branch}？`;
-      if (!(await window.GitWeb.confirm(label, text, { okLabel: label }))) return;
-      try {
-        await post(`/api/${kind}`, { repo, remote, branch: currentInfo().branch });
-        window.GitWeb.toast(label + "成功");
-        await window.GitWeb.refreshRepo();
-        await refreshSidebar();
-        if (statusPane && statusPane.__refresh) statusPane.__refresh();
-        if (historyPane && historyPane.__refresh) historyPane.__refresh();
-        if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
-      } catch (e) {
-        window.GitWeb.toast(label + "失败：" + e.message, "err");
-      }
+      const desc = kind === "pull"
+        ? `从 ${remote}/${branch} 拉取到本地 ${branch}`
+        : `把本地 ${branch} 推送到 ${remote}/${branch}`;
+      window.GitWeb.runTaskDialog({
+        title: label,
+        message: desc + "？",
+        confirmLabel: label,
+        runningText: kind === "pull"
+          ? `正在从 ${remote}/${branch} 拉取到本地 ${branch}…`
+          : `正在把本地 ${branch} 推送到 ${remote}/${branch}…`,
+        runningLabel: label + "中…",
+        task: () => post(`/api/${kind}`, { repo, remote, branch: currentInfo().branch }),
+        successToast: label + "成功",
+        failTitle: label + "失败",
+        failMessage: desc + "，操作没有完成。",
+        onSuccess: async () => {
+          await window.GitWeb.refreshRepo();
+          await refreshSidebar();
+          if (statusPane && statusPane.__refresh) statusPane.__refresh();
+          if (historyPane && historyPane.__refresh) historyPane.__refresh();
+          if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
+        },
+      });
     }
 
     async function applyStash(ref, pop) {
