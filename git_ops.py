@@ -472,7 +472,7 @@ def refs(repo: Path) -> dict:
     try:
         raw = run_git_text(repo, [
             "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)",
+            "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)%00%(*objectname)",
             "refs/heads", "refs/remotes", "refs/tags",
         ])
     except ApiError:
@@ -484,8 +484,11 @@ def refs(repo: Path) -> dict:
         if len(parts) < 5:
             continue
         ref, sha, head, upstream, track = parts[:5]
+        peeled = parts[5] if len(parts) > 5 else ""
         if head.strip() == "*":
             current = ref.replace("refs/heads/", "")
+        if ref.startswith("refs/tags/") and peeled:
+            sha = peeled
         item = {"name": ref, "sha": sha, "upstream": upstream, "track": track}
         if ref.startswith("refs/heads/"):
             item["name"] = ref[len("refs/heads/"):]

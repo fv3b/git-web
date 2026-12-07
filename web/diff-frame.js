@@ -19,6 +19,7 @@
       CM.highlightActiveLine(),
       CM.drawSelection(),
       CM.syntaxHighlighting(CM.defaultHighlightStyle),
+      CM.markdown(),
       CM.highlightSelectionMatches(),
       CM.highlightSpecialChars(),
       CM.highlightTrailingWhitespace(),

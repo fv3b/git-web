@@ -174,6 +174,7 @@
       CM.highlightActiveLine(),
       CM.drawSelection(),
       CM.syntaxHighlighting(CM.defaultHighlightStyle),
+      CM.markdown(),
       CM.highlightSelectionMatches(),
       CM.highlightSpecialChars(),
       CM.highlightTrailingWhitespace(),
@@ -255,7 +256,7 @@
       try {
         const r = await post("/api/git-block", {
           repo, path: cur.path, action: "stage", from_line: l1, to_line: l2,
-          n_lines: realLineCount(view.state.doc), text: withEol(curText()),
+          n_lines: realLineCount(view.state.doc), text: curText(),
         });
         if (r.index_sha) lastGit.index[cur.path] = r.index_sha;
         await refreshBaselines();
@@ -302,6 +303,8 @@
     if (view) { view.destroy(); view = null; }
     host.innerHTML = "";
     const t = buffer ? buffer.text : "";
+    host.classList.remove("dv-all", "dv-unstaged", "dv-staged");
+    host.classList.add("dv-" + diffView);
     const snapshot = baselineTextFor(diffView, cur);
     const mergeExt = CM.unifiedMergeView({
       original: snapshot, gutter: true, highlightChanges: true, mergeControls: false, allowInlineDiffs: false,
@@ -594,6 +597,7 @@
   // small debug/QA hook (same-origin iframe only)
   window.__gitweb = {
     getView: () => view,
+    getDiff: () => diffView,
     save: () => saveNow(),
     setDiff: (v) => setDiffView(v),
   };

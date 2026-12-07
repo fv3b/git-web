@@ -62,7 +62,7 @@
           list.appendChild(h);
           for (const b of items) {
             const row = document.createElement("button");
-            row.className = "ref-row" + (state.branch === b.name ? " on" : "");
+            row.className = "ref-row" + (state.branch === b.name ? " on" : "") + (kind === "branch" && b.name === data.current ? " current" : "");
             row.textContent = b.name;
             row.title = b.name;
             row.onclick = () => {
@@ -130,7 +130,7 @@
         const sel = state.selected === c.hash ? " selected" : "";
         rows.push(`<div class="commit-row${sel}" data-hash="${esc(c.hash)}">
           <div class="col-graph"></div>
-          <div class="col-desc"><span class="subject">${esc(c.subject)}</span>${refsHtml(c.refs)}</div>
+          <div class="col-desc">${refsHtml(c.refs)}<span class="subject">${esc(c.subject)}</span></div>
           <div class="col-date">${esc(fmtDate(c.date))}</div>
           <div class="col-author" title="${esc(c.email)}">${esc(c.author)}</div>
           <div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>
@@ -154,7 +154,8 @@
       const d = new Date(iso);
       if (isNaN(d.getTime())) return iso || "";
       const p = (n) => String(n).padStart(2, "0");
-      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
     }
 
     function loadMore() {
