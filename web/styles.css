@@ -310,9 +310,10 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .hunk-row.del .code { color: #9b1c1c; }
 .hunk-row.ins { background: #effbf2; }
 .hunk-row.ins .code { color: #166534; }
-.hunk-row .frag-del { background: #fca5a5; text-decoration: line-through; border-radius: 2px; }
-.hunk-row .frag-del.whole { text-decoration: none; }
-.hunk-row .frag-add { background: #86efac; border-radius: 2px; }
+/* Same soft fills as the file-management editor (.cm-deletedText /
+   .cm-changedText); do not use saturated pastels here. */
+.hunk-row .frag-del { background: rgba(255, 0, 0, 0.20); border-radius: 2px; }
+.hunk-row .frag-add { background: rgba(84, 174, 108, 0.22); border-radius: 2px; }
 .hunk-row.on { background: #dbeafe; box-shadow: inset 0 0 0 1px #60a5fa; }
 .hunk-row.on .ln { background: #cfe4fb; color: #1e3a5f; }
 .hunk-empty { padding: 10px; }
