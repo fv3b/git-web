@@ -304,7 +304,23 @@ class GitOpsTests(unittest.TestCase):
             self.assertEqual(len(del_rows), 1)
             self.assertIn("segments", del_rows[0])
             self.assertIn("segments", ins_rows[0])
-            self.assertNotIn("segments", ins_rows[1])
+            self.assertTrue(ins_rows[1].get("segments"))
+            self.assertTrue(all(s["changed"] for s in ins_rows[1]["segments"]))
+
+    def test_file_hunks_marks_pure_added_lines_as_changed(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "one")
+            (repo / "a.txt").write_text("one\nnew one\nnew two\n", encoding="utf-8")
+            hunks = git_ops.file_hunks(repo, "a.txt", "unstaged")["hunks"]
+            ins_rows = [r for h in hunks for r in h["rows"] if r["type"] == "ins"]
+            self.assertEqual(len(ins_rows), 2)
+            for row in ins_rows:
+                self.assertTrue(row.get("segments"))
+                self.assertTrue(all(s["changed"] for s in row["segments"]))
+                self.assertEqual("".join(s["text"] for s in row["segments"]), row["text"])
 
     def test_inline_segments_keep_words_and_cjk_tokens_intact(self):
         old = "- 联网搜索一律走已配置的 MCP 搜索工具，按 serper → tavily 顺延"

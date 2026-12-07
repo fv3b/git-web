@@ -1294,6 +1294,10 @@ def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tup
     return pairs
 
 
+def _full_segments(text: str) -> list[dict]:
+    return [{"text": text, "changed": True}] if text else []
+
+
 def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
     old = _normalize_newlines(old_text).splitlines()
     new = _normalize_newlines(new_text).splitlines()
@@ -1316,7 +1320,8 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
                     rows.append({"type": "del", "old": i1 + oi + 1, "new": None, "text": old_block[oi]})
                     oi += 1
                 while nj < pj:
-                    rows.append({"type": "ins", "old": None, "new": j1 + nj + 1, "text": new_block[nj]})
+                    rows.append({"type": "ins", "old": None, "new": j1 + nj + 1,
+                                 "text": new_block[nj], "segments": _full_segments(new_block[nj])})
                     nj += 1
                 old_segs, new_segs = _inline_segments(old_block[pi], new_block[pj])
                 rows.append({"type": "del", "old": i1 + pi + 1, "new": None,
@@ -1329,13 +1334,15 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
                 rows.append({"type": "del", "old": i1 + oi + 1, "new": None, "text": old_block[oi]})
                 oi += 1
             while nj < len(new_block):
-                rows.append({"type": "ins", "old": None, "new": j1 + nj + 1, "text": new_block[nj]})
+                rows.append({"type": "ins", "old": None, "new": j1 + nj + 1,
+                             "text": new_block[nj], "segments": _full_segments(new_block[nj])})
                 nj += 1
         else:
             for k in range(i2 - i1):
                 rows.append({"type": "del", "old": i1 + k + 1, "new": None, "text": old[i1 + k]})
             for k in range(j2 - j1):
-                rows.append({"type": "ins", "old": None, "new": j1 + k + 1, "text": new[j1 + k]})
+                rows.append({"type": "ins", "old": None, "new": j1 + k + 1,
+                             "text": new[j1 + k], "segments": _full_segments(new[j1 + k])})
         changed.extend(range(start, len(rows)))
     if not changed:
         return []

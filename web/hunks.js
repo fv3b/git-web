@@ -326,9 +326,13 @@
 
     function copySelected() {
       const lines = [];
-      for (const key of state.selected) {
-        const info = rowsIndex.get(key);
-        if (!info) continue;
+      // Copy in document order, not Set insertion order: Shift-selecting from
+      // bottom to top otherwise puts the anchor row first.
+      const selected = [...state.selected]
+        .map((key) => rowsIndex.get(key))
+        .filter(Boolean)
+        .sort((a, b) => a.group - b.group || a.hunk - b.hunk || a.row - b.row);
+      for (const info of selected) {
         const g = groups[info.group];
         const h = g && (g.hunks || [])[info.hunk];
         const r = h && (h.rows || [])[info.row];
