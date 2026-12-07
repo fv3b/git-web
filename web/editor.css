@@ -66,26 +66,6 @@
   .explain-table td.col-impact.has-im { color: var(--ink); }
   .explain-table td.miss { color: var(--warn); }
   .explain-table tr:last-child td { border-bottom: none; }
-  #editor { flex: 1; overflow: auto; font-size: 13.5px; line-height: 1.3; }
-  #editor .cm-editor { height: 100%; }
-  #editor .cm-scroller { font-family: ui-monospace, Menlo, "SF Mono", monospace; font-size: 13.5px; line-height: 1.3; background: var(--bg); }
-  .statusbar { display: flex; align-items: center; gap: 10px; padding: 3px 14px; font-size: 11.5px; color: var(--muted); background: #f1f5f9; border-top: 1px solid var(--line); }
-  .statusbar .sp { flex: 1; }
-  .statusbar .dirty { color: var(--warn); font-weight: 600; }
-  /* 左侧"回退到快照"箭头（每处改动一行一个） */
-  .cm-gutter-revert { width: 17px; }
-  /* 差异视图三档 → gutter 宽度随之变化（按钮多时加宽） */
-  #editor.dv-all .cm-gutter-revert { width: 48px; }
-  #editor.dv-unstaged .cm-gutter-revert { width: 34px; }
-  #editor.dv-staged .cm-gutter-revert { width: 17px; }
-  .cm-gutter-revert .cm-revert-btn { border: none; background: transparent; cursor: pointer; color: #b45309; font-size: 13px; padding: 0 1px; line-height: 1.3; opacity: .7; border-radius: 4px; }
-  .cm-gutter-revert .cm-revert-btn:hover { opacity: 1; background: #fef3c7; color: #92400e; }
-  /* 单块操作按钮组（↶ 回退 ＋ 暂存 − 取消暂存，横排在同一行内） */
-  .cm-acts { display: flex; gap: 2px; align-items: center; }
-  .cm-gutter-revert .cm-stage-btn { border: none; background: transparent; cursor: pointer; color: #16a34a; font-size: 13px; font-weight: 700; padding: 0 1px; line-height: 1.3; opacity: .72; border-radius: 4px; }
-  .cm-gutter-revert .cm-stage-btn:hover { opacity: 1; background: #dcfce7; color: #15803d; }
-  .cm-gutter-revert .cm-unstage-btn { border: none; background: transparent; cursor: pointer; color: #6b7280; font-size: 13px; font-weight: 700; padding: 0 1px; line-height: 1.3; opacity: .72; border-radius: 4px; }
-  .cm-gutter-revert .cm-unstage-btn:hover { opacity: 1; background: #f3f4f6; color: #4b5563; }
   .st-diskstate { color: var(--muted); }
   .st-diskstate.synced { color: var(--ok); }
   .file-root-row { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
@@ -123,13 +103,11 @@
   .hist-list-row .h-at { color: var(--ink); }
   .hist-list-row .h-size { color: var(--muted); flex: 1; }
   .fileline .tag.git-r { color: var(--ai); border-color: var(--ai); }
-  /* 新增内容按 GitHub/VSCode 共识样式：浅绿背景高亮（表取代码里官方只有底部 2px 绿线） */
-  .cm-changedText { background: rgba(84, 174, 108, 0.22) !important; background-image: none !important; text-decoration: none !important; }
   .file-tool-row { display: flex; align-items: center; gap: 8px; padding: 6px 2px; font-size: 12.5px; color: var(--muted); }
   .file-tool-row label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
   .file-list-head { display: flex; align-items: center; gap: 8px; padding: 4px 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
   .file-list-head .btn { margin-left: auto; font-size: 11.5px; padding: 2px 8px; }
-  .modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 50; display: none; align-items: center; justify-content: center; }
+  .modal-mask { position: fixed; inset: 0; background: rgba(15,23,42,.18); z-index: 50; display: none; align-items: center; justify-content: center; }
   .modal-mask.show { display: flex; }
   .modal { background: var(--card); border-radius: 12px; max-width: 680px; width: 94%; max-height: 86vh; overflow: auto; padding: 16px 18px; }
   .modal h3 { margin: 0 0 10px; font-size: 16px; }
@@ -169,24 +147,6 @@
   html[data-theme="dark"] .tab.dirty { border-color: #b45309; }
   html[data-theme="dark"] .btn.ai:hover { background: rgba(45,212,191,.12); }
 
-  /* CodeMirror 编辑器表面 */
-  html[data-theme="dark"] #editor .cm-editor { color: var(--ink); }
-  html[data-theme="dark"] #editor .cm-scroller { background: var(--bg); }
-  html[data-theme="dark"] #editor .cm-gutters { background: #111a24; color: #64748b; border-right: 1px solid var(--line); }
-  html[data-theme="dark"] #editor .cm-gutterElement { color: #64748b; }
-  html[data-theme="dark"] #editor .cm-cursor { border-left-color: #f8fafc; }
-  html[data-theme="dark"] #editor .cm-activeLine, html[data-theme="dark"] #editor .cm-activeLineGutter { background: rgba(148,163,184,.08); }
-  html[data-theme="dark"] #editor .cm-selectionBackground { background: rgba(96,165,250,.30) !important; }
-  html[data-theme="dark"] #editor .cm-deletedText { background: rgba(248,113,113,.22); }
-  html[data-theme="dark"] #editor .cm-changedText { background: rgba(74,222,128,.20); }
-  html[data-theme="dark"] #editor .cm-merge-gap, html[data-theme="dark"] #editor .cm-merge-gap input { background: #111a24; color: #94a3b8; }
-  html[data-theme="dark"] .cm-gutter-revert .cm-revert-btn { color: #fbbf24; }
-  html[data-theme="dark"] .cm-gutter-revert .cm-revert-btn:hover { background: rgba(251,191,36,.15); color: #fde68a; }
-  html[data-theme="dark"] .cm-gutter-revert .cm-stage-btn { color: #4ade80; }
-  html[data-theme="dark"] .cm-gutter-revert .cm-stage-btn:hover { background: rgba(74,222,128,.15); color: #86efac; }
-  html[data-theme="dark"] .cm-gutter-revert .cm-unstage-btn { color: #9ca3af; }
-  html[data-theme="dark"] .cm-gutter-revert .cm-unstage-btn:hover { background: rgba(148,163,184,.15); color: #e5e7eb; }
-
   /* 光标单位 / 解释气泡 */
   html[data-theme="dark"] .cm-cursor-unit { background: rgba(250,204,21,.16); }
   html[data-theme="dark"] .cm-tooltip.cm-cursor-tip { background: #1f2937; border-color: #d97706 !important; color: #fef3c7; }
@@ -207,6 +167,5 @@ html, body { height: 100%; margin: 0; }
 .main { height: 100vh; }
 .editor-wrap { height: 100%; }
 #editor { min-height: 0; }
-#editor .cm-lineNumbers .cm-gutterElement { font-size: 11px; }
 body.conflict-open .main { height: calc(100vh - 56px); }
 #toast { z-index: 200; }

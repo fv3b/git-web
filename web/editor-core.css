@@ -1,0 +1,61 @@
+/* Shared CodeMirror surface for the archive review editor and git-web frames.
+   Keep this file as the single source of truth for editor density, gutters and
+   the per-block action buttons. */
+#editor { flex: 1; overflow: auto; font-size: 13.5px; line-height: 1.3; min-height: 0; }
+#editor .cm-editor { height: 100%; }
+#editor .cm-scroller {
+  font-family: ui-monospace, Menlo, "SF Mono", Consolas, monospace;
+  font-size: 13.5px;
+  line-height: 1.3;
+  background: var(--bg, #f9fafb);
+}
+#editor .cm-lineNumbers .cm-gutterElement { font-size: 11px; }
+
+/* Left action gutter: one set of buttons per changed block. */
+.cm-gutter-revert { width: 17px; }
+#editor.dv-all .cm-gutter-revert { width: 48px; }
+#editor.dv-unstaged .cm-gutter-revert { width: 34px; }
+#editor.dv-staged .cm-gutter-revert { width: 17px; }
+.cm-acts { display: flex; gap: 2px; align-items: center; }
+.cm-gutter-revert .cm-revert-btn {
+  border: none; background: transparent; cursor: pointer; color: #b45309;
+  font-size: 13px; padding: 0 1px; line-height: 1.3; opacity: .7; border-radius: 4px;
+}
+.cm-gutter-revert .cm-revert-btn:hover { opacity: 1; background: #fef3c7; color: #92400e; }
+.cm-gutter-revert .cm-stage-btn {
+  border: none; background: transparent; cursor: pointer; color: #16a34a;
+  font-size: 13px; font-weight: 700; padding: 0 1px; line-height: 1.3; opacity: .72; border-radius: 4px;
+}
+.cm-gutter-revert .cm-stage-btn:hover { opacity: 1; background: #dcfce7; color: #15803d; }
+.cm-gutter-revert .cm-unstage-btn {
+  border: none; background: transparent; cursor: pointer; color: #6b7280;
+  font-size: 13px; font-weight: 700; padding: 0 1px; line-height: 1.3; opacity: .72; border-radius: 4px;
+}
+.cm-gutter-revert .cm-unstage-btn:hover { opacity: 1; background: #f3f4f6; color: #4b5563; }
+
+/* Changed text: light green fill like GitHub/VSCode. */
+.cm-changedText { background: rgba(84, 174, 108, 0.22) !important; background-image: none !important; text-decoration: none !important; }
+
+.statusbar { display: flex; align-items: center; gap: 10px; padding: 3px 14px; font-size: 11.5px; color: var(--muted, #6b7280); background: #f1f5f9; border-top: 1px solid var(--line, #e5e7eb); }
+.statusbar .sp { flex: 1; }
+.statusbar .dirty { color: var(--warn, #d97706); font-weight: 600; }
+
+/* Dark theme (archive only; git-web frames stay light). */
+html[data-theme="dark"] #editor .cm-editor { color: var(--ink, #e5e7eb); }
+html[data-theme="dark"] #editor .cm-scroller { background: var(--bg, #0f1419); }
+html[data-theme="dark"] #editor .cm-gutters { background: #111a24; color: #64748b; border-right: 1px solid var(--line, #374151); }
+html[data-theme="dark"] #editor .cm-gutterElement { color: #64748b; }
+html[data-theme="dark"] #editor .cm-cursor { border-left-color: #f8fafc; }
+html[data-theme="dark"] #editor .cm-activeLine,
+html[data-theme="dark"] #editor .cm-activeLineGutter { background: rgba(148,163,184,.08); }
+html[data-theme="dark"] #editor .cm-selectionBackground { background: rgba(96,165,250,.30) !important; }
+html[data-theme="dark"] #editor .cm-deletedText { background: rgba(248,113,113,.22); }
+html[data-theme="dark"] #editor .cm-changedText { background: rgba(74,222,128,.20); }
+html[data-theme="dark"] #editor .cm-merge-gap,
+html[data-theme="dark"] #editor .cm-merge-gap input { background: #111a24; color: #94a3b8; }
+html[data-theme="dark"] .cm-gutter-revert .cm-revert-btn { color: #fbbf24; }
+html[data-theme="dark"] .cm-gutter-revert .cm-revert-btn:hover { background: rgba(251,191,36,.15); color: #fde68a; }
+html[data-theme="dark"] .cm-gutter-revert .cm-stage-btn { color: #4ade80; }
+html[data-theme="dark"] .cm-gutter-revert .cm-stage-btn:hover { background: rgba(74,222,128,.15); color: #86efac; }
+html[data-theme="dark"] .cm-gutter-revert .cm-unstage-btn { color: #9ca3af; }
+html[data-theme="dark"] .cm-gutter-revert .cm-unstage-btn:hover { background: rgba(148,163,184,.15); color: #e5e7eb; }

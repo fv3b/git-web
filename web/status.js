@@ -1,5 +1,4 @@
-/* File Status view: split staged/unstaged lists + diff + commit.
-   Can be mounted standalone or embedded inside the Git management page. */
+/* File Status view: staged/unstaged lists + compact hunk list + commit. */
 (function () {
   "use strict";
   const { get, post } = window.GitApi;
@@ -12,11 +11,13 @@
     const opts = options || {};
     const embedded = !!opts.embedded;
     const state = {
-      repo, info, staged: [], unstaged: [], conflicts: [], selected: null, section: "",
-      sort: "status", q: "", diffEditor: null, diffPath: null, diffSection: "",
+      repo, info, staged: [], unstaged: [], conflicts: [],
+      sel: new Map(), anchorKey: null,
+      sort: "status", q: "",
       listW: window.GitSplit ? GitSplit.num(LS_W, 52) : 52,
       stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
       commitH: window.GitSplit ? GitSplit.num("git-web.statusCommitH", 76) : 76,
+      hunks: null, hunkToken: 0,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -56,8 +57,8 @@
                 <div class="status-file-list" id="unstaged-list"></div>
               </div>
             </div>
-            <div class="split-v" id="status-split-v" role="separator" aria-orientation="vertical" title="拖动调整列表与 diff 宽度"></div>
-            <div class="status-diff" id="status-diff"><div class="hint pad">选择文件查看差异</div></div>
+            <div class="split-v" id="status-split-v" role="separator" aria-orientation="vertical" title="拖动调整列表与改动块宽度"></div>
+            <div class="status-diff" id="status-diff"><div class="hint pad">选择文件查看改动块</div></div>
           </div>
           <div class="split-h" id="status-commit-split" role="separator" aria-orientation="horizontal" title="拖动调整提交区高度"></div>
           <div class="status-commit">
@@ -87,6 +88,8 @@
     }
     applySizes();
 
+    const rowKey = (f, section) => section + ":" + f.path;
+
     function sortRows(rows) {
       const copy = rows.slice();
       if (state.sort === "path") copy.sort((a, b) => a.path.localeCompare(b.path));
@@ -94,6 +97,19 @@
       else copy.sort((a, b) => (a.status || "").localeCompare(b.status || "") || a.path.localeCompare(b.path));
       if (state.q) return copy.filter((x) => x.path.toLowerCase().includes(state.q));
       return copy;
+    }
+
+    function rowsFor(section) {
+      return sortRows(section === "staged" ? state.staged : state.unstaged);
+    }
+
+    function selectedItems() {
+      return [...state.sel.entries()].map(([key, item]) => ({ key, ...item }));
+    }
+
+    function findRow(item) {
+      const list = item.section === "staged" ? state.staged : state.unstaged;
+      return list.find((x) => x.path === item.path) || null;
     }
 
     function dirtyCount() {
@@ -105,8 +121,9 @@
     }
 
     function rowEl(f, section) {
+      const key = rowKey(f, section);
       const row = document.createElement("div");
-      row.className = "status-file-row" + (state.selected === f.path && state.section === section ? " on" : "");
+      row.className = "status-file-row" + (state.sel.has(key) ? " on" : "");
       row.draggable = true;
       row.title = f.path;
       const name = f.path.split("/").pop();
@@ -116,7 +133,7 @@
         <button class="mini" title="${section === "staged" ? "取消暂存" : "暂存"}">${section === "staged" ? "−" : "＋"}</button>`;
       row.onclick = (e) => {
         if (e.target.closest("button")) return;
-        select(f, section);
+        selectRow(f, section, e);
       };
       row.querySelector("button").onclick = (e) => {
         e.stopPropagation();
@@ -128,23 +145,15 @@
       });
       row.oncontextmenu = (e) => {
         e.preventDefault();
-        const items = [
-          { label: "查看差异", run: () => select(f, section) },
-          { label: section === "staged" ? "取消暂存" : "暂存", run: () => move(f, section === "staged" ? "unstage" : "stage") },
-          null,
-          { label: "查看文件历史", run: () => opts.onOpenHistory && opts.onOpenHistory(f.path) },
-          { label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(f.path) },
-          null,
-          { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
-        ];
-        if (window.GitCtx) GitCtx.menu(e, items);
+        if (!state.sel.has(key)) selectRow(f, section, null);
+        fileMenu(e);
       };
       return row;
     }
 
     function renderLists() {
-      const staged = sortRows(state.staged);
-      const unstaged = sortRows(state.unstaged);
+      const staged = rowsFor("staged");
+      const unstaged = rowsFor("unstaged");
       $("staged-list").replaceChildren(...staged.map((f) => rowEl(f, "staged")));
       $("unstaged-list").replaceChildren(...unstaged.map((f) => rowEl(f, "unstaged")));
       if (!staged.length) $("staged-list").innerHTML = `<div class="hint pad">没有已暂存文件</div>`;
@@ -161,6 +170,37 @@
       if (opts.onCount) opts.onCount(dirtyCount());
     }
 
+    function selectRow(f, section, e, silent) {
+      const key = rowKey(f, section);
+      const order = rowsFor(section).map((x) => rowKey(x, section));
+      if (e && e.shiftKey && state.anchorKey) {
+        const a = order.indexOf(state.anchorKey);
+        const b = order.indexOf(key);
+        if (a >= 0 && b >= 0) {
+          if (!(e.ctrlKey || e.metaKey)) state.sel.clear();
+          const [lo, hi] = a <= b ? [a, b] : [b, a];
+          for (let i = lo; i <= hi; i++) {
+            const k = order[i];
+            state.sel.set(k, { path: k.slice(k.indexOf(":") + 1), section });
+          }
+        } else {
+          state.sel.clear();
+          state.sel.set(key, { path: f.path, section });
+        }
+      } else if (e && (e.ctrlKey || e.metaKey)) {
+        if (state.sel.has(key)) state.sel.delete(key);
+        else state.sel.set(key, { path: f.path, section });
+        state.anchorKey = key;
+      } else {
+        state.sel.clear();
+        state.sel.set(key, { path: f.path, section });
+        state.anchorKey = key;
+      }
+      if (!state.sel.size) state.anchorKey = null;
+      renderLists();
+      if (!silent) renderHunks();
+    }
+
     async function refresh() {
       try {
         const st = await get("/api/status", { repo });
@@ -169,60 +209,172 @@
         state.unstaged = (st.unstaged || []).concat(
           state.conflicts.map((path) => ({ path, status: "C", conflict: true }))
         );
+        const valid = new Set();
+        for (const f of state.staged) valid.add(rowKey(f, "staged"));
+        for (const f of state.unstaged) valid.add(rowKey(f, "unstaged"));
+        for (const key of [...state.sel.keys()]) if (!valid.has(key)) state.sel.delete(key);
+        if (!state.sel.size) {
+          if (state.staged[0]) state.sel.set(rowKey(state.staged[0], "staged"), { path: state.staged[0].path, section: "staged" });
+          else if (state.unstaged[0]) state.sel.set(rowKey(state.unstaged[0], "unstaged"), { path: state.unstaged[0].path, section: "unstaged" });
+        }
         renderLists();
-        let target = null;
-        if (state.selected) {
-          const inStaged = state.staged.find((x) => x.path === state.selected);
-          const inUnstaged = state.unstaged.find((x) => x.path === state.selected);
-          if (state.section === "staged" && inStaged) target = [inStaged, "staged"];
-          else if (state.section === "unstaged" && inUnstaged) target = [inUnstaged, "unstaged"];
-          else if (inStaged && !inUnstaged) target = [inStaged, "staged"];
-          else if (inUnstaged) target = [inUnstaged, "unstaged"];
-          else if (inStaged) target = [inStaged, "staged"];
-        }
-        if (!target) {
-          target = state.staged[0] ? [state.staged[0], "staged"] : (state.unstaged[0] ? [state.unstaged[0], "unstaged"] : null);
-        }
-        if (target) select(target[0], target[1]);
-        else {
-          state.selected = null; state.section = "";
-          if (state.diffEditor) { state.diffEditor.destroy(); state.diffEditor = null; }
-          state.diffPath = null; state.diffSection = "";
-          $("status-diff").innerHTML = `<div class="hint pad">没有改动</div>`;
-        }
+        await renderHunks();
       } catch (e) {
         $("status-diff").innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
       }
     }
 
-    function select(f, section) {
-      state.selected = f.path;
-      state.section = section;
-      renderLists();
-      if (state.diffEditor && state.diffPath === f.path && state.diffSection === section) {
-        state.diffEditor.refresh();
+    async function renderHunks() {
+      const host = $("status-diff");
+      const items = selectedItems().sort((a, b) => {
+        if (a.section !== b.section) return a.section === "staged" ? -1 : 1;
+        return a.path.localeCompare(b.path);
+      });
+      if (!items.length) {
+        if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
+        host.innerHTML = `<div class="hint pad">选择文件查看改动块</div>`;
         return;
       }
-      const host = $("status-diff");
-      if (state.diffEditor) { state.diffEditor.destroy(); state.diffEditor = null; }
-      host.innerHTML = "";
-      state.diffPath = f.path;
-      state.diffSection = section;
-      if (f.binary) { host.innerHTML = `<div class="hint pad">二进制文件，无法显示文本差异。</div>`; return; }
-      state.diffEditor = window.GitEditor.mountEditor(host, {
-        repo, path: f.path, readonly: true, view: section === "staged" ? "staged" : "unstaged",
-        onState: (msg) => { if (msg.type === "changed" || msg.type === "saved") refresh(); },
-        onError: (message) => window.GitWeb.toast(message, "err"),
-      });
+      const token = ++state.hunkToken;
+      host.innerHTML = `<div class="hint pad">加载改动…</div>`;
+      try {
+        const groups = await Promise.all(items.map(async (item) => {
+          const f = findRow(item);
+          if (!f) return null;
+          const mode = item.section === "staged" ? "staged" : "unstaged";
+          if (f.binary) {
+            return { path: f.path, status: f.status || "M", mode: item.section === "staged" ? "unstage" : "stage", binary: true, hunks: [] };
+          }
+          const d = await get("/api/hunks", { repo, path: f.path, mode });
+          return {
+            path: f.path,
+            status: f.status || "M",
+            mode: item.section === "staged" ? "unstage" : "stage",
+            binary: !!d.binary,
+            hunks: d.hunks || [],
+          };
+        }));
+        if (token !== state.hunkToken) return;
+        const list = groups.filter(Boolean);
+        if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
+        host.innerHTML = "";
+        state.hunks = window.GitHunks.mount(host, list, {
+          onAction: hunkAction,
+          onDiscardFile: discardFile,
+        });
+      } catch (e) {
+        if (token !== state.hunkToken) return;
+        host.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
+      }
+    }
+
+    async function hunkAction(group, action, oldLines, newLines) {
+      if (action === "discard") {
+        const n = (oldLines || []).length + (newLines || []).length;
+        if (!(await window.GitWeb.confirm("丢弃改动", `丢弃 ${group.path} 中选中的 ${n} 行改动？此操作不可撤销。`, { okLabel: "丢弃", danger: true }))) return;
+      }
+      try {
+        await post("/api/git-edit", { repo, path: group.path, action, old_lines: oldLines, new_lines: newLines });
+        window.GitWeb.toast(action === "stage" ? "已暂存选中的行" : action === "unstage" ? "已取消暂存选中的行" : "已丢弃选中的行");
+        await refresh();
+        afterChange();
+      } catch (e) {
+        window.GitWeb.toast("操作失败：" + e.message, "err");
+      }
+    }
+
+    async function discardFile(group) {
+      if (!(await window.GitWeb.confirm("丢弃文件改动", `丢弃 ${group.path} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`, { okLabel: "丢弃", danger: true }))) return;
+      try {
+        await post("/api/discard", { repo, paths: [group.path], confirm: true });
+        window.GitWeb.toast("已丢弃 " + group.path);
+        await refresh();
+        afterChange();
+      } catch (e) {
+        window.GitWeb.toast("丢弃失败：" + e.message, "err");
+      }
+    }
+
+    function fileMenu(e) {
+      if (!window.GitCtx) return;
+      const items = selectedItems();
+      if (!items.length) return;
+      const single = items.length === 1;
+      const staged = items.filter((x) => x.section === "staged");
+      const unstaged = items.filter((x) => x.section === "unstaged");
+      const allPaths = [...new Set(items.map((x) => x.path))];
+      const menu = [];
+      if (single) menu.push({ label: "查看改动块", run: () => renderHunks() });
+      if (unstaged.length) {
+        menu.push({
+          label: unstaged.length > 1 ? `暂存选中的 ${unstaged.length} 个文件` : "暂存",
+          run: () => moveMany(unstaged, "stage"),
+        });
+      }
+      if (staged.length) {
+        menu.push({
+          label: staged.length > 1 ? `取消暂存选中的 ${staged.length} 个文件` : "取消暂存",
+          run: () => moveMany(staged, "unstage"),
+        });
+      }
+      if (unstaged.length) {
+        menu.push({ label: unstaged.length > 1 ? `丢弃选中的 ${unstaged.length} 个文件的改动…` : "丢弃文件改动…", danger: true, run: () => discardFiles(unstaged) });
+      }
+      menu.push(null);
+      if (single) {
+        const p = allPaths[0];
+        menu.push({ label: "查看文件历史", run: () => opts.onOpenHistory && opts.onOpenHistory(p) });
+        menu.push({ label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(p) });
+        menu.push({ label: "打开所在文件夹", run: () => openFolder(p) });
+        menu.push(null);
+      }
+      menu.push({ label: single ? "复制路径" : `复制 ${allPaths.length} 个路径`, run: () => GitCtx.copy(allPaths.join("\n")) });
+      GitCtx.menu(e, menu);
+    }
+
+    function afterChange() {
+      if (opts.onChanged) opts.onChanged();
+      window.GitWeb.refreshRepo().catch(() => {});
     }
 
     async function move(f, mode) {
       try {
         await post("/api/stage", { repo, paths: [f.path], mode });
         await refresh();
-        if (opts.onChanged) opts.onChanged();
-        window.GitWeb.refreshRepo().catch(() => {});
+        afterChange();
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
+    }
+
+    async function moveMany(items, mode) {
+      const paths = [...new Set(items.map((x) => x.path))];
+      if (!paths.length) return;
+      try {
+        await post("/api/stage", { repo, paths, mode });
+        await refresh();
+        afterChange();
+      } catch (e) { window.GitWeb.toast(e.message, "err"); }
+    }
+
+    async function discardFiles(items) {
+      const paths = [...new Set(items.map((x) => x.path))];
+      if (!paths.length) return;
+      const label = paths.length === 1 ? paths[0] : `${paths.length} 个文件`;
+      if (!(await window.GitWeb.confirm("丢弃文件改动", `丢弃 ${label} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`, { okLabel: "丢弃", danger: true }))) return;
+      try {
+        await post("/api/discard", { repo, paths, confirm: true });
+        window.GitWeb.toast("已丢弃 " + label);
+        await refresh();
+        afterChange();
+      } catch (e) {
+        window.GitWeb.toast("丢弃失败：" + e.message, "err");
+      }
+    }
+
+    function openFolder(path) {
+      post("/api/open-folder", { repo, path }).then(
+        () => {},
+        (e) => window.GitWeb.toast("打开文件夹失败：" + e.message, "err"),
+      );
     }
 
     async function all(mode, paths) {
@@ -230,8 +382,7 @@
       try {
         await post("/api/stage", { repo, paths, mode });
         await refresh();
-        if (opts.onChanged) opts.onChanged();
-        window.GitWeb.refreshRepo().catch(() => {});
+        afterChange();
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
     }
 
@@ -271,8 +422,7 @@
           } catch (e) { window.GitWeb.toast("已提交，但推送失败：" + e.message, "err"); }
         }
         await refresh();
-        if (opts.onChanged) opts.onChanged();
-        window.GitWeb.refreshRepo().catch(() => {});
+        afterChange();
       } catch (e) {
         window.GitWeb.toast("提交失败：" + e.message, "err");
       } finally {
@@ -304,8 +454,8 @@
       } catch (e) { /* informational sidebar */ }
     }
 
-    $("status-sort").onchange = (e) => { state.sort = e.target.value; renderLists(); };
-    $("status-search").oninput = (e) => { state.q = e.target.value.trim().toLowerCase(); renderLists(); };
+    $("status-sort").onchange = (e) => { state.sort = e.target.value; renderLists(); renderHunks(); };
+    $("status-search").oninput = (e) => { state.q = e.target.value.trim().toLowerCase(); renderLists(); renderHunks(); };
     $("staged-check").onchange = (e) => {
       if (!e.target.checked) all("unstage", state.staged.map((x) => x.path));
       else renderLists();
@@ -369,8 +519,7 @@
     root.__destroy = () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
-      if (state.diffEditor) { state.diffEditor.destroy(); state.diffEditor = null; }
-      state.diffPath = null;
+      if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
     };
     loadRefs();
     refresh();

@@ -1,6 +1,6 @@
 # git-web
 
-本机网页 Git 工作台。一个服务可同时服务多个仓库，网页标签用 `?repo=` 指定仓库；编辑器/diff 照搬 `archive/skills/my-doc-review-editor`，Git 管理页按 SourceTree 布局放文件状态/历史/贮藏。
+本机网页 Git 工作台。一个服务可同时服务多个仓库，网页标签用 `?repo=` 指定仓库；编辑器核心从 `archive/skills/my-doc-review-editor` 抽成共享 `editor-core.*`，Git 管理页按 SourceTree 布局放文件状态/历史/贮藏。
 
 ## 启动
 
@@ -39,7 +39,10 @@ OpenCode 输入框上方的「更多」面板里：`登录自启项`、`文件�
 - 点击侧栏分支/标签/远程会定位并选中对应提交，不做筛选；「全部」在历史搜索行。
 - 抓取在侧栏「远程」标题旁；顶栏按钮顺序为 提交、拉取、推送、贮藏。
 - 弹窗全部改页内浅遮罩，推送/拉取显示 `remote/branch`。
-- 编辑器/diff 行高 1.3；Ctrl+F 查找、Ctrl+D 选下一处、Ctrl+Shift+Z 重做。
+- 编辑器/diff 行高 1.3；Ctrl+F 查找、Ctrl+D 选下一处、Ctrl+Shift+Z 重做。编辑器规则只在 `web/editor-core.*`，archive 通过 `/vendor/editor-core.*` 引用同一份。
+- Git 管理的文件状态/历史右侧是改动块列表：单文件可多块，文件列表可多选，块/行可暂存、取消暂存、丢弃；行选择用单击/Shift/Ctrl/拖动。
+- 文件/目录右键和顶部仓库路径可打开所在文件夹；首页最近仓库悬停时出现「打开文件夹」。
+- 历史图排除 `refs/stash` 内部提交；「未提交的更改」虚线节点与首条提交 lane 对齐。
 
 ## 边界
 

@@ -11,6 +11,8 @@ import os
 import re
 import shutil
 import stat
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -852,7 +854,11 @@ def log(repo: Path, skip: int = 0, limit: int = 50, q: str = "", branch: str = "
         path: str = "") -> dict:
     skip = max(0, int(skip))
     limit = max(1, min(int(limit), 1000))
-    args = ["log", "--date-order", "--parents", f"--format={LOG_FORMAT}"]
+    args = [
+        "log", "--date-order", "--parents",
+        "--exclude=refs/stash", "--exclude=refs/stash/*",
+        f"--format={LOG_FORMAT}",
+    ]
     if branch:
         args.append(branch)
     else:
@@ -932,16 +938,25 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
         parents = run_git_text(repo, ["rev-list", "--parents", "-n", "1", commit_hash]).split()
     except ApiError as exc:
         raise ApiError(404, "commit_not_found", "找不到这个提交") from exc
-    old_text = ""
-    if len(parents) > 1:
-        try:
-            old_text = run_git_text(repo, ["show", f"{parents[1]}:{path}"])
-        except ApiError:
-            old_text = ""
     try:
         new_text = run_git_text(repo, ["show", f"{commit_hash}:{path}"])
     except ApiError:
         new_text = ""
+    old_text = ""
+    if len(parents) > 1:
+        old_text = None
+        for parent in parents[1:]:
+            try:
+                candidate = run_git_text(repo, ["show", f"{parent}:{path}"])
+            except ApiError:
+                candidate = ""
+            if candidate != new_text:
+                old_text = candidate
+                break
+            if old_text is None:
+                old_text = candidate
+        if old_text is None:
+            old_text = ""
     binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
     return {
         "path": path,
@@ -949,3 +964,275 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
         "new_text": None if binary else new_text,
         "binary": binary,
     }
+
+
+# ---------- hunk / line editing for the compact diff panel ----------
+
+def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
+    old = old_text.splitlines()
+    new = new_text.splitlines()
+    sm = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+    rows: list[dict] = []
+    changed: list[int] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            for k in range(i2 - i1):
+                rows.append({"type": "equal", "old": i1 + k + 1, "new": j1 + k + 1, "text": old[i1 + k]})
+            continue
+        start = len(rows)
+        for k in range(i2 - i1):
+            rows.append({"type": "del", "old": i1 + k + 1, "new": None, "text": old[i1 + k]})
+        for k in range(j2 - j1):
+            rows.append({"type": "ins", "old": None, "new": j1 + k + 1, "text": new[j1 + k]})
+        changed.extend(range(start, len(rows)))
+    if not changed:
+        return []
+    groups: list[list[int]] = []
+    for idx in changed:
+        start = max(0, idx - context)
+        end = min(len(rows), idx + context + 1)
+        if not groups or start > groups[-1][1] + context:
+            groups.append([start, end])
+        else:
+            groups[-1][1] = max(groups[-1][1], end)
+    out: list[dict] = []
+    for start, end in groups:
+        chunk = rows[start:end]
+        old_nums = [r["old"] for r in chunk if r["old"] is not None]
+        new_nums = [r["new"] for r in chunk if r["new"] is not None]
+        old_start = old_nums[0] if old_nums else 0
+        new_start = new_nums[0] if new_nums else 0
+        old_count = len(old_nums)
+        new_count = len(new_nums)
+        out.append({
+            "old_start": old_start,
+            "old_count": old_count,
+            "new_start": new_start,
+            "new_count": new_count,
+            "header": f"@@ -{old_start},{old_count} +{new_start},{new_count} @@",
+            "rows": chunk,
+        })
+    return out
+
+
+def _text_or_empty(text: str | None) -> str:
+    return text or ""
+
+
+def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
+    if not rel:
+        raise ApiError(400, "path_required", "缺少文件路径")
+    if mode not in ("unstaged", "staged"):
+        raise ApiError(400, "bad_mode", "mode 只能是 unstaged 或 staged")
+    path = resolve_file(repo, rel, must_exist=False)
+    work = ""
+    if path.exists() and path.is_file():
+        try:
+            with path.open("rb") as f:
+                raw = f.read(BINARY_PROBE + 1)
+            if _looks_binary(raw):
+                return {"path": rel, "mode": mode, "binary": True, "hunks": []}
+            work = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            work = ""
+    index = git_index_content(repo, rel)
+    head = git_head_content(repo, rel)
+    if mode == "unstaged":
+        old_text = _text_or_empty(index)
+        new_text = work
+    else:
+        old_text = _text_or_empty(head)
+        new_text = _text_or_empty(index)
+    return {
+        "path": rel,
+        "mode": mode,
+        "binary": False,
+        "hunks": diff_hunks(old_text, new_text),
+    }
+
+
+def commit_hunks(repo: Path, commit_hash: str | None, path: str | None) -> dict:
+    d = commit_diff(repo, commit_hash, path)
+    if d["binary"]:
+        return {"path": path, "binary": True, "hunks": []}
+    return {
+        "path": path,
+        "binary": False,
+        "hunks": diff_hunks(d["old_text"] or "", d["new_text"] or ""),
+    }
+
+
+def _line_set(values) -> set[int]:
+    out: set[int] = set()
+    for v in values or []:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            out.add(n)
+    return out
+
+
+def _selected_change_lines(base: list[str], other: list[str],
+                           old_lines: set[int], new_lines: set[int],
+                           action: str) -> str:
+    """Apply or revert only the selected old/new lines of a diff.
+
+    ``stage`` copies selected changes from other (worktree) into base (index).
+    ``unstage`` / ``discard`` move selected changes from other back to base.
+    """
+    sm = difflib.SequenceMatcher(
+        a=[x.rstrip("\r\n") for x in base],
+        b=[x.rstrip("\r\n") for x in other],
+        autojunk=False,
+    )
+    out: list[str] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            out.extend(other[j1:j2] if action != "stage" else base[i1:i2])
+            continue
+        if action == "stage":
+            if tag == "replace" and (i2 - i1) == (j2 - j1):
+                for off in range(i2 - i1):
+                    old_hit = (i1 + off + 1) in old_lines
+                    new_hit = (j1 + off + 1) in new_lines
+                    if new_hit:
+                        out.append(other[j1 + off])
+                    elif not old_hit:
+                        out.append(base[i1 + off])
+                continue
+            if tag in ("replace", "delete"):
+                for k in range(i1, i2):
+                    if (k + 1) not in old_lines:
+                        out.append(base[k])
+            if tag in ("replace", "insert"):
+                for k in range(j1, j2):
+                    if (k + 1) in new_lines:
+                        out.append(other[k])
+        else:
+            if tag == "replace":
+                if (i2 - i1) == (j2 - j1):
+                    for off in range(i2 - i1):
+                        old_hit = (i1 + off + 1) in old_lines
+                        new_hit = (j1 + off + 1) in new_lines
+                        out.append(base[i1 + off] if old_hit or new_hit else other[j1 + off])
+                else:
+                    hit = any((k + 1) in old_lines for k in range(i1, i2)) or any(
+                        (k + 1) in new_lines for k in range(j1, j2)
+                    )
+                    out.extend(base[i1:i2] if hit else other[j1:j2])
+            elif tag == "delete":
+                for k in range(i1, i2):
+                    if (k + 1) in old_lines:
+                        out.append(base[k])
+            elif tag == "insert":
+                for k in range(j1, j2):
+                    if (k + 1) not in new_lines:
+                        out.append(other[k])
+    return "".join(out)
+
+
+def _remove_from_index(repo: Path, rel: str) -> None:
+    try:
+        run_git_text(repo, ["rm", "--cached", "--", rel])
+    except ApiError:
+        run_git_text(repo, ["update-index", "--force-remove", "--", rel])
+
+
+def git_edit_lines(repo: Path, rel: str | None, action: str | None,
+                   old_lines, new_lines) -> dict:
+    if not rel:
+        raise ApiError(400, "path_required", "缺少文件路径")
+    if action not in ("stage", "unstage", "discard"):
+        raise ApiError(400, "bad_action", "action 只能是 stage/unstage/discard")
+    old_sel = _line_set(old_lines)
+    new_sel = _line_set(new_lines)
+    if not old_sel and not new_sel:
+        raise ApiError(400, "no_lines", "没有选择行")
+    path = resolve_file(repo, rel, must_exist=False)
+    raw_work = path.read_text(encoding="utf-8", errors="replace", newline="") if path.exists() and path.is_file() else ""
+    work_eol = "\r\n" if "\r\n" in raw_work else "\n"
+    work = raw_work.replace("\r\n", "\n").replace("\r", "\n")
+    index = git_index_content(repo, rel)
+    head = git_head_content(repo, rel)
+    if action in ("stage", "discard"):
+        base_text = _text_or_empty(index)
+        other_text = work
+    else:
+        base_text = _text_or_empty(head)
+        other_text = _text_or_empty(index)
+        if index is None:
+            raise ApiError(400, "nothing_staged", "这个文件没有已暂存的内容")
+    base = base_text.splitlines(keepends=True)
+    other = other_text.splitlines(keepends=True)
+    result = _selected_change_lines(base, other, old_sel, new_sel, action)
+    if action == "discard":
+        if not result and index is None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        else:
+            out_text = result.replace("\n", work_eol) if work_eol != "\n" else result
+            _atomic_write(path, out_text.encode("utf-8"))
+        return {"path": rel, "action": action}
+    if action == "stage" and not result and not path.exists():
+        _remove_from_index(repo, rel)
+        return {"path": rel, "action": action, "index_sha": None}
+    if not result and action == "unstage" and head is None:
+        _remove_from_index(repo, rel)
+        return {"path": rel, "action": action, "index_sha": None}
+    sha = _write_index(repo, rel, result)
+    return {"path": rel, "action": action, "index_sha": sha}
+
+
+def discard_paths(repo: Path, paths: list[str]) -> dict:
+    """Restore selected tracked files to HEAD and delete untracked files."""
+    if not paths:
+        raise ApiError(400, "no_paths", "没有要丢弃的文件")
+    done: list[str] = []
+    for rel in paths:
+        path = resolve_file(repo, rel, must_exist=False)
+        try:
+            run_git_text(repo, ["ls-files", "--error-unmatch", "--", rel])
+            tracked = True
+        except ApiError:
+            tracked = False
+        if not tracked:
+            if path.exists():
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+            done.append(rel)
+            continue
+        try:
+            run_git_text(repo, ["checkout", "HEAD", "--", rel])
+        except ApiError:
+            _remove_from_index(repo, rel)
+            if path.exists():
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
+        done.append(rel)
+    return {"paths": done}
+
+
+def open_folder(repo: Path, rel: str | None = None) -> dict:
+    target = repo
+    if rel:
+        p = resolve_file(repo, rel, must_exist=False)
+        target = p if p.is_dir() else p.parent
+        if not target.exists():
+            target = repo
+    target = target.resolve()
+    target.relative_to(repo.resolve())
+    if os.name == "nt":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+    return {"path": str(target)}

@@ -184,6 +184,30 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.commit_diff(
             repo, (query.get("hash") or [""])[0], (query.get("path") or [""])[0],
         )}
+    if path == "/api/hunks" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.file_hunks(
+            repo, (query.get("path") or [""])[0], (query.get("mode") or ["unstaged"])[0],
+        )}
+    if path == "/api/commit-hunks" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.commit_hunks(
+            repo, (query.get("hash") or [""])[0], (query.get("path") or [""])[0],
+        )}
+    if path == "/api/git-edit" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.git_edit_lines(
+            repo, data.get("path"), data.get("action"),
+            data.get("old_lines") or [], data.get("new_lines") or [],
+        )}
+    if path == "/api/discard" and method == "POST":
+        repo = _repo_from(data, query)
+        if not data.get("confirm"):
+            raise ApiError(400, "confirm_required", "丢弃改动需要确认")
+        return 200, {"ok": True, **git_ops.discard_paths(repo, data.get("paths") or [])}
+    if path == "/api/open-folder" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.open_folder(repo, data.get("path"))}
     raise ApiError(404, "not_found", f"没有这个接口：{method} {path}")
 
 

@@ -11,7 +11,9 @@
     const state = {
       repo, info, path: pathFilter || "", q: "",
       commits: [], total: 0, hasMore: false, visible: 50,
-      selected: null, loading: false, diff: null, dirtyCount: 0,
+      selected: null, loading: false, dirtyCount: 0,
+      files: [], selectedFiles: new Set(), fileAnchor: null,
+      hunks: null, hunkToken: 0, selectToken: 0,
       suppressAutoSelect: false, pendingSelection: null, initialLoad: null,
       detailH: window.GitSplit ? GitSplit.num(LS_DETAIL, 250) : 250,
       metaH: window.GitSplit ? GitSplit.num(LS_META, 42) : 42,
@@ -37,8 +39,8 @@
             <div class="commit-meta" id="commit-meta"><div class="hint">选择一条提交查看详情</div></div>
             <div class="split-h commit-meta-split" id="commit-meta-split" role="separator" aria-orientation="horizontal" title="拖动调整提交信息 / 文件列表高度"></div>
             <div class="commit-files" id="commit-files"></div>
-            <div class="split-v commit-side-split" id="commit-side-split" role="separator" aria-orientation="vertical" title="拖动调整左侧详情 / diff 宽度"></div>
-            <div class="commit-diff" id="commit-diff"><div class="hint">选择文件查看差异</div></div>
+            <div class="split-v commit-side-split" id="commit-side-split" role="separator" aria-orientation="vertical" title="拖动调整左侧详情 / 改动块宽度"></div>
+            <div class="commit-diff" id="commit-diff"><div class="hint">选择文件查看改动块</div></div>
           </div>
         </section>
       </div>`;
@@ -122,11 +124,13 @@
       }
     }
 
-    function uncommittedRow() {
+    function uncommittedRow(lane) {
+      const x = 16 + (lane || 0) * 14;
+      const w = Math.max(32, x + 16);
       return `<div class="commit-row uncommitted" data-hash="__worktree__" title="点击回到文件状态">
-        <div class="col-graph"><svg width="32" height="28" viewBox="0 0 32 28" aria-hidden="true">
-          <circle cx="16" cy="14" r="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="3 2.5"/>
-          <path d="M16 19 L16 28" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
+        <div class="col-graph"><svg width="${w}" height="28" viewBox="0 0 ${w} 28" aria-hidden="true">
+          <circle cx="${x}" cy="14" r="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+          <path d="M${x} 19 L${x} 28" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
         </svg></div>
         <div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>
         <div class="col-date">当前</div>
@@ -155,7 +159,8 @@
           <div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>
         </div>`);
       }
-      body.innerHTML = `<div class="commit-graph">${svg}</div>` + (showUncommitted ? uncommittedRow() : "") + rows.join("");
+      const firstLane = layout.rows.length ? layout.rows[0].lane : 0;
+      body.innerHTML = `<div class="commit-graph">${svg}</div>` + (showUncommitted ? uncommittedRow(firstLane) : "") + rows.join("");
       for (const row of body.querySelectorAll(".commit-row")) {
         const hash = row.getAttribute("data-hash");
         row.onclick = () => {
@@ -208,17 +213,130 @@
       if (scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 40) loadMore();
     };
 
+    function destroyHunks() {
+      if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
+    }
+
+    function renderFileList() {
+      const files = $("commit-files");
+      files.replaceChildren();
+      if (!state.files.length) {
+        files.innerHTML = `<div class="hint pad-sm">这个提交没有改动文件</div>`;
+        return;
+      }
+      for (const f of state.files) {
+        const row = document.createElement("button");
+        row.className = "commit-file-row" + (state.selectedFiles.has(f.path) ? " on" : "");
+        row.title = f.path;
+        row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span><span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
+        row.onclick = (e) => selectFile(f.path, e);
+        row.oncontextmenu = (e) => {
+          e.preventDefault();
+          if (!state.selectedFiles.has(f.path)) selectFile(f.path, null);
+          fileMenu(e);
+        };
+        files.appendChild(row);
+      }
+    }
+
+    function selectFile(path, e, silent) {
+      const order = state.files.map((f) => f.path);
+      if (e && e.shiftKey && state.fileAnchor) {
+        const a = order.indexOf(state.fileAnchor);
+        const b = order.indexOf(path);
+        if (a >= 0 && b >= 0) {
+          if (!(e.ctrlKey || e.metaKey)) state.selectedFiles.clear();
+          const [lo, hi] = a <= b ? [a, b] : [b, a];
+          for (let i = lo; i <= hi; i++) state.selectedFiles.add(order[i]);
+        } else {
+          state.selectedFiles.clear();
+          state.selectedFiles.add(path);
+        }
+      } else if (e && (e.ctrlKey || e.metaKey)) {
+        if (state.selectedFiles.has(path)) state.selectedFiles.delete(path);
+        else state.selectedFiles.add(path);
+        state.fileAnchor = path;
+      } else {
+        state.selectedFiles.clear();
+        state.selectedFiles.add(path);
+        state.fileAnchor = path;
+      }
+      if (!state.selectedFiles.size) state.fileAnchor = null;
+      renderFileList();
+      if (!silent) showHunks();
+    }
+
+    async function showHunks() {
+      const host = $("commit-diff");
+      const paths = [...state.selectedFiles];
+      if (!state.selected || !paths.length) {
+        destroyHunks();
+        host.innerHTML = `<div class="hint">选择文件查看改动块</div>`;
+        return;
+      }
+      const token = ++state.hunkToken;
+      host.innerHTML = `<div class="hint">加载改动块…</div>`;
+      try {
+        const groups = await Promise.all(paths.map(async (path) => {
+          const d = await get("/api/commit-hunks", { repo, hash: state.selected, path });
+          const f = state.files.find((x) => x.path === path);
+          return {
+            path,
+            status: (f && f.status) || "M",
+            mode: "readonly",
+            binary: !!d.binary,
+            hunks: d.hunks || [],
+          };
+        }));
+        if (token !== state.hunkToken) return;
+        destroyHunks();
+        host.innerHTML = "";
+        state.hunks = window.GitHunks.mount(host, groups, {});
+      } catch (e) {
+        if (token !== state.hunkToken) return;
+        host.innerHTML = `<div class="hint err">${esc(e.message)}</div>`;
+      }
+    }
+
+    function fileMenu(e) {
+      if (!window.GitCtx) return;
+      const paths = [...state.selectedFiles];
+      if (!paths.length) return;
+      const single = paths.length === 1;
+      const items = [];
+      if (single) {
+        items.push({ label: "查看此文件历史", run: () => setPath(paths[0]) });
+        items.push({ label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(paths[0]) });
+        items.push({ label: "打开所在文件夹", run: () => openFolder(paths[0]) });
+        items.push(null);
+      }
+      items.push({ label: single ? "复制路径" : `复制 ${paths.length} 个路径`, run: () => GitCtx.copy(paths.join("\n")) });
+      GitCtx.menu(e, items);
+    }
+
+    function openFolder(path) {
+      post("/api/open-folder", { repo, path }).catch((err) =>
+        window.GitWeb.toast("打开文件夹失败：" + err.message, "err"));
+    }
+
     async function select(hash) {
+      const token = ++state.selectToken;
+      state.hunkToken++;
       state.selected = hash;
+      state.files = [];
+      state.selectedFiles.clear();
+      state.fileAnchor = null;
+      destroyHunks();
       body.querySelectorAll(".commit-row").forEach((r) => r.classList.toggle("selected", r.getAttribute("data-hash") === hash));
       const meta = $("commit-meta");
       const files = $("commit-files");
       const diff = $("commit-diff");
       meta.innerHTML = `<div class="hint">加载中…</div>`;
       files.replaceChildren();
-      diff.innerHTML = `<div class="hint">选择文件查看差异</div>`;
+      diff.innerHTML = `<div class="hint">选择文件查看改动块</div>`;
       try {
         const d = await get("/api/commit", { repo, hash });
+        if (token !== state.selectToken || state.selected !== hash) return;
         meta.innerHTML = `
           <div class="commit-hash">${esc(d.hash)}</div>
           <div class="commit-line"><b>父提交</b> ${esc((d.parents || []).map((x) => x.slice(0, 7)).join(" ") || "—")}</div>
@@ -234,47 +352,16 @@
             { label: "复制提交说明", run: () => GitCtx.copy(d.body || d.subject) },
           ]);
         };
-        for (const f of d.files || []) {
-          const row = document.createElement("button");
-          row.className = "commit-file-row";
-          row.title = f.path;
-          row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span><span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
-          row.onclick = () => {
-            files.querySelectorAll(".commit-file-row").forEach((x) => x.classList.remove("on"));
-            row.classList.add("on");
-            showDiff(hash, f.path);
-          };
-          row.oncontextmenu = (e) => {
-            e.preventDefault();
-            if (!window.GitCtx) return;
-            GitCtx.menu(e, [
-              { label: "查看此文件历史", run: () => setPath(f.path) },
-              { label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(f.path) },
-              null,
-              { label: "复制路径", run: () => GitCtx.copy(f.path) },
-            ]);
-          };
-          files.appendChild(row);
+        state.files = d.files || [];
+        if (state.files.length) {
+          state.selectedFiles.add(state.files[0].path);
+          state.fileAnchor = state.files[0].path;
         }
-        if ((d.files || []).length) {
-          files.querySelector(".commit-file-row").click();
-        }
+        renderFileList();
+        await showHunks();
       } catch (e) {
+        if (token !== state.selectToken) return;
         meta.innerHTML = `<div class="hint err">${esc(e.message)}</div>`;
-      }
-    }
-
-    async function showDiff(hash, path) {
-      const host = $("commit-diff");
-      host.innerHTML = `<div class="hint">加载差异…</div>`;
-      try {
-        const d = await get("/api/commit-diff", { repo, hash, path });
-        if (state.diff) { state.diff.destroy(); state.diff = null; }
-        if (d.binary) { host.innerHTML = `<div class="hint">二进制文件，无法显示文本差异</div>`; return; }
-        host.innerHTML = "";
-        state.diff = window.GitEditor.mountDiff(host, { oldText: d.old_text || "", newText: d.new_text || "" });
-      } catch (e) {
-        host.innerHTML = `<div class="hint err">${esc(e.message)}</div>`;
       }
     }
 
@@ -497,7 +584,7 @@
     root.__destroy = () => {
       clearTimeout(timer);
       window.removeEventListener("resize", clampDetail);
-      if (state.diff) { state.diff.destroy(); state.diff = null; }
+      destroyHunks();
     };
 
     state.initialLoad = reset();

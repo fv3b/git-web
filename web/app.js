@@ -1,7 +1,7 @@
 /* git-web app shell: URL, repo header, home, view routing. */
 (function () {
   "use strict";
-  const { get } = window.GitApi;
+  const { get, post } = window.GitApi;
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const RECENT_KEY = "git-web.recent";
@@ -204,6 +204,12 @@
     localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 12)));
   }
 
+  function openFolder(repo) {
+    if (!repo) return;
+    post("/api/open-folder", { repo }).catch((err) =>
+      toast("打开文件夹失败：" + err.message, "err"));
+  }
+
   async function refreshRepo() {
     if (!state.repo) return;
     state.info = await get("/api/repo", { repo: state.repo });
@@ -217,7 +223,10 @@
     if (!state.repo || !state.info) { head.classList.add("hidden"); return; }
     head.classList.remove("hidden");
     $("repo-name").textContent = state.info.name || state.repo;
-    $("repo-path").textContent = state.repo;
+    const repoPath = $("repo-path");
+    repoPath.textContent = state.repo;
+    repoPath.title = "点击打开仓库所在文件夹";
+    repoPath.onclick = () => openFolder(state.repo);
     $("repo-branch").textContent = state.info.detached ? `detached at ${state.info.branch}` : state.info.branch;
     const badges = $("repo-badges");
     if (badges) {
@@ -262,10 +271,21 @@
     const rs = recent();
     if (!rs.length) list.innerHTML = `<div class="hint">还没有打开过仓库</div>`;
     for (const r of rs) {
-      const row = document.createElement("button");
+      const row = document.createElement("div");
       row.className = "recent-row";
-      row.textContent = r;
-      row.onclick = () => { navigate({ repo: r, view: "worktree", tab: "status", path: "" }); };
+      const main = document.createElement("button");
+      main.type = "button";
+      main.className = "recent-main";
+      main.textContent = r;
+      main.title = r;
+      main.onclick = () => { navigate({ repo: r, view: "worktree", tab: "status", path: "" }); };
+      const open = document.createElement("button");
+      open.type = "button";
+      open.className = "recent-open";
+      open.textContent = "打开文件夹";
+      open.title = "在文件资源管理器中打开";
+      open.onclick = (e) => { e.stopPropagation(); openFolder(r); };
+      row.append(main, open);
       list.appendChild(row);
     }
     const open = () => {
@@ -341,6 +361,7 @@
       e.preventDefault();
       if (!window.GitCtx || !state.repo) return;
       GitCtx.menu(e, [
+        { label: "打开所在文件夹", run: () => openFolder(state.repo) },
         { label: "复制仓库路径", run: () => GitCtx.copy(state.repo) },
         { label: "复制当前分支", run: () => GitCtx.copy(state.info ? state.info.branch : "") },
         null,

@@ -195,6 +195,7 @@
               post("/api/file-create", { repo, path: name, text: "" }).then(() => afterFileOp().then(() => openFile(name))).catch((err) => window.GitWeb.toast(err.message, "err"));
             } },
             { label: "查看目录历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: dirPath }) },
+            { label: "打开此文件夹", run: () => openFolder(dirPath) },
             null,
             { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(dirPath) },
           ]);
@@ -417,10 +418,16 @@
       }, 0);
     }
 
+    function openFolder(path) {
+      post("/api/open-folder", { repo, path }).catch((err) =>
+        window.GitWeb.toast("打开文件夹失败：" + err.message, "err"));
+    }
+
     function fileMenu(e, f) {
       menuAt(e, [
         { label: "打开", run: () => openFile(f.path) },
         { label: "查看历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: f.path }) },
+        { label: "打开所在文件夹", run: () => openFolder(f.path) },
         null,
         { label: "暂存整个文件", run: () => post("/api/stage", { repo, paths: [f.path], mode: "stage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },
         { label: "取消暂存", run: () => post("/api/stage", { repo, paths: [f.path], mode: "unstage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },

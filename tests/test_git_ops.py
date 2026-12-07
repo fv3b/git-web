@@ -32,6 +32,98 @@ class GitOpsTests(unittest.TestCase):
             self.assertIn("a.txt", [x["path"] for x in st["staged"]])
             self.assertIn("a.txt", [x["path"] for x in st["unstaged"]])
 
+    def test_log_does_not_show_stash_internal_commits(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            git(repo, "stash", "push", "-m", "snapshot")
+            stash_sha = git(repo, "rev-parse", "refs/stash").strip()
+            log = git_ops.log(repo, limit=100)
+            hashes = [c["hash"] for c in log["commits"]]
+            self.assertNotIn(stash_sha, hashes)
+            self.assertFalse(any(c["subject"].startswith(("On main:", "index on main", "untracked files on main")) for c in log["commits"]))
+
+    def test_file_hunks_groups_separate_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            lines = [f"line {i}\n" for i in range(1, 21)]
+            (repo / "a.txt").write_text("".join(lines), encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "long")
+            lines[1] = "line two\n"
+            lines[17] = "LINE eighteen\n"
+            (repo / "a.txt").write_text("".join(lines), encoding="utf-8")
+            data = git_ops.file_hunks(repo, "a.txt", "unstaged")
+            self.assertGreaterEqual(len(data["hunks"]), 2)
+            types = {row["type"] for h in data["hunks"] for row in h["rows"]}
+            self.assertIn("ins", types)
+            self.assertIn("del", types)
+
+    def test_git_edit_lines_stages_and_discards_only_selected_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            staged = git_ops.git_edit_lines(repo, "a.txt", "stage", [], [2])
+            self.assertTrue(staged["index_sha"])
+            self.assertEqual(git(repo, "show", ":a.txt"), "one\nTWO\nthree\n")
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\nTWO\nthree\n")
+            (repo / "a.txt").write_text("one\nTHREE\nthree\n", encoding="utf-8")
+            git_ops.git_edit_lines(repo, "a.txt", "discard", [], [2])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\nTWO\nthree\n")
+
+    def test_commit_hunks_uses_parent_with_actual_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git(repo, "checkout", "-q", "-b", "feature")
+            (repo / "feature.txt").write_text("feature\n", encoding="utf-8")
+            git(repo, "add", "feature.txt")
+            git(repo, "commit", "-q", "-m", "feature")
+            git(repo, "checkout", "-q", "main")
+            (repo / "a.txt").write_text("one\nMAIN\nthree\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "main edit")
+            git(repo, "merge", "-q", "--no-ff", "feature", "-m", "merge feature")
+            merge_hash = git(repo, "rev-parse", "HEAD").strip()
+            hunks = git_ops.commit_hunks(repo, merge_hash, "a.txt")["hunks"]
+            self.assertTrue(hunks)
+            texts = [r["text"] for h in hunks for r in h["rows"]]
+            self.assertIn("MAIN", texts)
+
+    def test_git_edit_lines_unstages_only_selected_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git_ops.git_edit_lines(repo, "a.txt", "unstage", [], [2])
+            self.assertEqual(git(repo, "show", ":a.txt"), "one\ntwo\nthree\n")
+
+    def test_git_edit_lines_preserves_crlf_on_discard(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "crlf")
+            (repo / "a.txt").write_bytes(b"one\r\nTWO\r\nthree\r\n")
+            git_ops.git_edit_lines(repo, "a.txt", "discard", [2], [2])
+            self.assertEqual((repo / "a.txt").read_bytes(), b"one\r\ntwo\r\nthree\r\n")
+
+    def test_open_folder_opens_parent_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            with mock.patch.object(git_ops.os, "startfile", create=True) as start:
+                got = git_ops.open_folder(repo, "a.txt")
+            start.assert_called_once()
+            self.assertEqual(Path(got["path"]), repo.resolve())
+
+    def test_discard_paths_restores_tracked_and_removes_untracked(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("changed\n", encoding="utf-8")
+            (repo / "new.txt").write_text("new\n", encoding="utf-8")
+            git_ops.discard_paths(repo, ["a.txt", "new.txt"])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\ntwo\nthree\n")
+            self.assertFalse((repo / "new.txt").exists())
+
     def test_repo_info_counts_unique_dirty_files(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

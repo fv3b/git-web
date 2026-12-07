@@ -1,7 +1,7 @@
 /* Stash detail view. The stash list lives in the Git sidebar. */
 (function () {
   "use strict";
-  const { get } = window.GitApi;
+  const { get, post } = window.GitApi;
   const esc = window.esc;
 
   function mount(root, repo, info, options) {
@@ -106,6 +106,7 @@
             if (!window.GitCtx) return;
             GitCtx.menu(e, [
               { label: "查看差异", run: () => row.click() },
+              { label: "打开所在文件夹", run: () => openFolder(f.path) },
               { label: "复制路径", run: () => GitCtx.copy(f.path) },
             ]);
           };
@@ -116,6 +117,11 @@
       } catch (e) {
         meta.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
       }
+    }
+
+    function openFolder(path) {
+      post("/api/open-folder", { repo, path }).catch((err) =>
+        window.GitWeb.toast("打开文件夹失败：" + err.message, "err"));
     }
 
     async function showDiff(ref, path) {

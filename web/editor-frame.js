@@ -170,31 +170,9 @@
     return null;
   }
   function makeEditExtensions() {
-    const redoBinding = (CM.historyKeymap || []).find((b) => b && (b.key === "Mod-y" || b.mac === "Mod-Shift-z"));
-    const redo = redoBinding && redoBinding.run;
-    const extra = [];
-    if (redo) extra.push({ key: "Mod-Shift-z", run: redo }, { key: "Ctrl-Shift-z", run: redo });
-    extra.push({ key: "Mod-d", run: CM.selectNextOccurrence });
-    return [
-      CM.lineNumbers(),
-      CM.history(),
-      CM.keymap.of(CM.defaultKeymap),
-      CM.keymap.of(CM.historyKeymap),
-      CM.highlightActiveLine(),
-      CM.drawSelection(),
-      CM.syntaxHighlighting(CM.defaultHighlightStyle),
-      CM.markdown(),
-      CM.highlightSelectionMatches(),
-      CM.highlightSpecialChars(),
-      CM.highlightTrailingWhitespace(),
-      CM.EditorView.lineWrapping,
-      CM.rectangularSelection(),
-      CM.dropCursor(),
-      CM.search({ top: true }),
-      CM.keymap.of(CM.searchKeymap),
-      CM.keymap.of(extra),
-      CM.keymap.of([{ key: "Mod-s", preventDefault: true, run: () => { saveNow(); return true; } }]),
-    ];
+    return window.GitEditorCore.extensions(CM, {
+      onSave: () => { saveNow(); },
+    });
   }
 
   function buildActionGutter() {

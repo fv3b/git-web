@@ -12,29 +12,11 @@
       return;
     }
     const ext = [
-      CM.lineNumbers(),
-      CM.history(),
-      CM.keymap.of(CM.defaultKeymap),
-      CM.keymap.of(CM.historyKeymap),
-      CM.highlightActiveLine(),
-      CM.drawSelection(),
-      CM.syntaxHighlighting(CM.defaultHighlightStyle),
-      CM.markdown(),
-      CM.highlightSelectionMatches(),
-      CM.highlightSpecialChars(),
-      CM.highlightTrailingWhitespace(),
-      CM.EditorView.lineWrapping,
-      CM.search({ top: true }),
-      CM.keymap.of(CM.searchKeymap),
-      CM.keymap.of([
-        { key: "Mod-d", run: CM.selectNextOccurrence },
-      ]),
+      ...window.GitEditorCore.extensions(CM, { readOnly: true }),
       CM.unifiedMergeView({
         original: oldText, gutter: true, highlightChanges: true, mergeControls: false, allowInlineDiffs: false,
         diffConfig: (window.CM && window.CM.customMergeDiff) ? { override: window.CM.customMergeDiff } : undefined,
       }),
-      CM.EditorState.readOnly.of(true),
-      CM.EditorView.editable.of(false),
     ];
     view = new CM.EditorView({
       state: CM.EditorState.create({ doc: newText, extensions: ext }),
