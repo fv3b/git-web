@@ -21,19 +21,20 @@ try {
   $tcp = New-Object System.Net.Sockets.TcpClient
   $tcp.Connect("127.0.0.1", $Port)
   $tcp.Close()
-  Write-Error "端口 $Port 已被其他程序占用，git-web 不会换端口。"
+  Write-Error "Port $Port is already in use by another program; git-web will not switch ports."
   exit 1
 } catch {
   # connection refused = free
 }
 
 $server = Join-Path $PSScriptRoot "server.py"
-Start-Process -FilePath "python" -ArgumentList @("`"$server`"", "--port", "$Port") -WindowStyle Hidden | Out-Null
+$serverArg = '"' + $server + '"'
+Start-Process -FilePath "python" -ArgumentList @($serverArg, "--port", "$Port") -WindowStyle Hidden | Out-Null
 
 for ($i = 0; $i -lt 20; $i++) {
   Start-Sleep -Milliseconds 150
   if (Test-GitWeb) { exit 0 }
 }
 
-Write-Error "git-web 启动失败；请运行：python `"$server`" --port $Port"
+Write-Host ("git-web failed to start; run: python " + $server + " --port " + $Port)
 exit 1

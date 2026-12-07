@@ -1,0 +1,88 @@
+/* Parent-side iframe wrappers for the archive editor/diff. */
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+
+  function mountEditor(host, { repo, path, onDirty, onState, onError }) {
+    const frame = document.createElement("iframe");
+    frame.className = "editor-frame";
+    frame.src = "/web/editor-frame.html";
+    host.replaceChildren(frame);
+    let ready = false;
+    let pendingDiff = null;
+    const send = (type, payload = {}) => {
+      if (frame.contentWindow) frame.contentWindow.postMessage({ source: "git-web-parent", type, ...payload }, "*");
+    };
+    const onMsg = (ev) => {
+      if (ev.source !== frame.contentWindow) return;
+      const msg = ev.data || {};
+      if (msg.source !== "git-web-editor") return;
+      if (msg.type === "ready") {
+        if (!ready) {
+          ready = true;
+          send("init", { repo, path });
+          if (pendingDiff) send("setDiffView", { view: pendingDiff });
+        }
+      } else if (msg.type === "dirty") {
+        if (onDirty) onDirty(!!msg.dirty);
+      } else if (msg.type === "saved" || msg.type === "changed" || msg.type === "binary") {
+        if (onState) onState(msg);
+      } else if (msg.type === "toast") {
+        window.GitWeb.toast(msg.message, msg.kind);
+      } else if (msg.type === "error") {
+        if (onError) onError(msg.message);
+      } else if (msg.type === "compare") {
+        const body = document.createElement("div");
+        body.className = "compare-body";
+        const d = mountDiff(body, { oldText: msg.oldText, newText: msg.newText });
+        window.GitWeb.showModal({
+          title: "磁盘上的文件 ↔ 本页未保存的编辑",
+          body,
+          actions: [{ label: "关闭", onClick: () => { d.destroy(); window.GitWeb.hideModal(); } }],
+        });
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return {
+      frame,
+      setDiffView: (v) => { pendingDiff = v; send("setDiffView", { view: v }); },
+      refresh: () => send("refresh"),
+      save: () => send("save"),
+      destroy: () => {
+        send("destroy");
+        window.removeEventListener("message", onMsg);
+        frame.remove();
+      },
+    };
+  }
+
+  function mountDiff(host, { oldText, newText }) {
+    const frame = document.createElement("iframe");
+    frame.className = "diff-frame";
+    frame.src = "/web/diff-frame.html";
+    host.replaceChildren(frame);
+    let ready = false;
+    const send = (type, payload = {}) => {
+      if (frame.contentWindow) frame.contentWindow.postMessage({ source: "git-web-parent", type, ...payload }, "*");
+    };
+    const onMsg = (ev) => {
+      if (ev.source !== frame.contentWindow) return;
+      const msg = ev.data || {};
+      if (msg.source === "git-web-diff" && msg.type === "ready" && !ready) {
+        ready = true;
+        send("init", { oldText, newText });
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return {
+      frame,
+      destroy: () => {
+        send("destroy");
+        window.removeEventListener("message", onMsg);
+        frame.remove();
+      },
+    };
+  }
+
+  window.GitEditor = { mountEditor, mountDiff };
+})();

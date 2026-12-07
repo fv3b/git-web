@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import git, make_repo
+
+import git_ops
+from paths import ApiError
+
+
+def write(path: Path, text: str):
+    path.write_bytes(text.encode("utf-8"))
+
+
+class HistoryOpsTests(unittest.TestCase):
+    def test_log_refs_tags_and_pagination(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git(repo, "tag", "v1")
+            write(repo / "b.txt", "b\n")
+            git(repo, "add", "b.txt")
+            git(repo, "commit", "-q", "-m", "second")
+            data = git_ops.log(repo, limit=1)
+            self.assertEqual(len(data["commits"]), 1)
+            self.assertTrue(data["has_more"])
+            self.assertTrue(any(r["kind"] == "tag" for c in git_ops.log(repo, limit=10)["commits"] for r in c["refs"]))
+            self.assertIn("v1", [t["name"] for t in git_ops.branches(repo)["tags"]])
+
+    def test_log_search_and_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "b.txt", "b\n")
+            git(repo, "add", "b.txt")
+            git(repo, "commit", "-q", "-m", "add b")
+            data = git_ops.log(repo, q="add b")
+            self.assertEqual(len(data["commits"]), 1)
+            data = git_ops.log(repo, path="b.txt")
+            self.assertTrue(all(c["subject"] == "add b" for c in data["commits"]))
+
+    def test_commit_detail_and_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "a.txt", "one\nTWO\nthree\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "change a")
+            head = git(repo, "rev-parse", "HEAD").strip()
+            d = git_ops.commit_detail(repo, head)
+            self.assertEqual(d["subject"], "change a")
+            self.assertEqual(d["files"][0]["path"], "a.txt")
+            diff = git_ops.commit_diff(repo, head, "a.txt")
+            self.assertIn("TWO", diff["new_text"])
+            self.assertIn("two", diff["old_text"])
+
+    def test_commit_only_staged_and_nothing_staged(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.commit(repo, "")
+            self.assertEqual(ctx.exception.code, "empty_message")
+            write(repo / "a.txt", "one\nTWO\nthree\n")
+            git(repo, "add", "a.txt")
+            write(repo / "a.txt", "one\nTHREE\nthree\n")
+            res = git_ops.commit(repo, "staged version")
+            self.assertEqual(res["subject"], "staged version")
+            diff = git_ops.commit_diff(repo, res["hash"], "a.txt")
+            self.assertIn("TWO", diff["new_text"])
+            self.assertNotIn("THREE", diff["new_text"])
+
+    def test_git_block_stage_and_unstage(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            edited = "one\nTWO\nthree\n"
+            write(repo / "a.txt", edited)
+            res = git_ops.git_block(repo, "a.txt", "stage", 2, 2, 3, edited)
+            self.assertTrue(res["index_sha"])
+            self.assertEqual(git_ops.git_index_content(repo, "a.txt"), edited)
+            res = git_ops.git_block(repo, "a.txt", "unstage", 2, 2, 3, edited)
+            self.assertEqual(git_ops.git_index_content(repo, "a.txt"), "one\ntwo\nthree\n")
+
+    def test_fast_forward_merge_and_conflict_abort(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git(repo, "switch", "-q", "-c", "feature")
+            write(repo / "feature.txt", "feature\n")
+            git(repo, "add", "feature.txt")
+            git(repo, "commit", "-q", "-m", "feature")
+            git(repo, "switch", "-q", "main")
+            res = git_ops.merge(repo, "feature")
+            self.assertEqual(res["status"], "merged")
+            # conflict
+            git(repo, "switch", "-q", "-c", "conflict")
+            write(repo / "a.txt", "one\nCONFLICT\nthree\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "conflict side")
+            git(repo, "switch", "-q", "main")
+            write(repo / "a.txt", "one\nMAIN\nthree\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "main side")
+            res = git_ops.merge(repo, "conflict")
+            self.assertEqual(res["status"], "conflicts")
+            self.assertIn("a.txt", res["conflicts"])
+            git_ops.merge_abort(repo)
+            self.assertEqual(git_ops.status(repo)["conflicts"], [])
+
+    def test_reset_modes(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            first = git(repo, "rev-parse", "HEAD").strip()
+            write(repo / "a.txt", "one\nTWO\nthree\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "second")
+            git_ops.reset(repo, first, "soft", True)
+            st = git_ops.status(repo)
+            self.assertTrue(st["staged"])
+            git_ops.reset(repo, first, "mixed", True)
+            st = git_ops.status(repo)
+            self.assertFalse(st["staged"])
+            self.assertTrue(st["unstaged"])
+            git_ops.reset(repo, first, "hard", True)
+            st = git_ops.status(repo)
+            self.assertFalse(st["staged"] or st["unstaged"])
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.reset(repo, first, "hard", False)
+            self.assertEqual(ctx.exception.code, "confirm_required")
+
+    def test_push_and_pull_local_bare(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = make_repo(base)
+            bare = base / "remote.git"
+            git(base, "init", "--bare", "-q", str(bare))
+            git(repo, "remote", "add", "origin", str(bare))
+            git_ops.push(repo, "origin", "main")
+            self.assertIn("main", git(bare, "branch"))
+            # pull is a no-op / fast-forward
+            out = git_ops.pull(repo, "origin", "main")
+            self.assertIn("branch", out)
+
+    def test_tag_and_branch_create(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            head = git(repo, "rev-parse", "HEAD").strip()
+            git_ops.create_tag(repo, "v-test", head)
+            self.assertIn("v-test", [t["name"] for t in git_ops.branches(repo)["tags"]])
+            git_ops.create_branch(repo, "feature", head)
+            self.assertIn("feature", [b["name"] for b in git_ops.branches(repo)["local"]])
+
+
+if __name__ == "__main__":
+    unittest.main()

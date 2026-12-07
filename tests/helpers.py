@@ -32,7 +32,7 @@ def git(repo: Path, *args: str, input_text: str | None = None) -> str:
 def make_repo(tmp: Path, name: str = "repo") -> Path:
     repo = tmp / name
     repo.mkdir(parents=True, exist_ok=True)
-    git(repo, "init", "-q")
+    git(repo, "init", "-q", "-b", "main")
     git(repo, "config", "user.email", "test@example.com")
     git(repo, "config", "user.name", "Test User")
     git(repo, "config", "core.autocrlf", "false")

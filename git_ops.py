@@ -1,10 +1,11 @@
 """Git operations for git-web.
 
-All commands use argv arrays with shell=False.  The functions here are the
-only place that talks to git; the HTTP layer only validates and shapes JSON.
+All commands use argv arrays with shell=False. The functions here are the only
+place that talks to git; the HTTP layer only validates and shapes JSON.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import os
 import shutil
@@ -48,9 +49,7 @@ def _parse_status(repo: Path) -> list[dict]:
     while i < len(tokens):
         item = tokens[i]
         i += 1
-        if not item:
-            continue
-        if len(item) < 4:
+        if not item or len(item) < 4:
             continue
         xy = item[:2]
         path = item[3:]
@@ -340,3 +339,415 @@ def rename_file(repo: Path, old: str, new: str) -> dict:
     else:
         shutil.move(str(src), str(dst))
     return {"old": old, "new": new}
+
+
+# ---------- block staging (archive semantics) ----------
+
+def git_head_content(repo: Path, rel: str) -> str | None:
+    try:
+        return run_git_text(repo, ["show", f"HEAD:{rel}"])
+    except ApiError:
+        return None
+
+
+def git_index_content(repo: Path, rel: str) -> str | None:
+    try:
+        return run_git_text(repo, ["show", f":{rel}"])
+    except ApiError:
+        return None
+
+
+def git_index_mode(repo: Path, rel: str) -> str:
+    try:
+        out = run_git_text(repo, ["ls-files", "-s", "--", rel]).strip()
+        if out:
+            return out.split()[0]
+    except ApiError:
+        pass
+    return "100644"
+
+
+def opcode_hit(j1: int, j2: int, k1: int, k2: int) -> bool:
+    if j1 < j2 and k1 < k2:
+        return j1 < k2 and k1 < j2
+    if j1 == j2 and k1 == k2:
+        return j1 == k1
+    if j1 == j2:
+        return k1 <= j1 <= k2
+    return j1 <= k1 <= j2
+
+
+def rebuild_pick(base_lines: list, other_lines: list, from_line: int, to_line: int,
+                 click: str = "other", canvas: str = "base"):
+    if from_line < 1 or to_line < from_line:
+        raise ValueError("行号参数不合法")
+    k1, k2 = from_line - 1, to_line
+    sm = difflib.SequenceMatcher(a=base_lines, b=other_lines, autojunk=False)
+    out, picked = [], False
+    for _tag, i1, i2, j1, j2 in sm.get_opcodes():
+        hit = opcode_hit(i1, i2, k1, k2) if click == "base" else opcode_hit(j1, j2, k1, k2)
+        if hit:
+            out.extend(base_lines[i1:i2] if canvas == "other" else other_lines[j1:j2])
+            picked = True
+        else:
+            out.extend(other_lines[j1:j2] if canvas == "other" else base_lines[i1:i2])
+    return "".join(out), picked
+
+
+def _write_index(repo: Path, rel: str, new_text: str) -> str:
+    obj = run_git_text(
+        repo, ["hash-object", "-w", f"--path={rel}", "--stdin"], input_text=new_text
+    ).strip()
+    mode = git_index_mode(repo, rel)
+    run_git_text(repo, ["update-index", "--add", "--cacheinfo", f"{mode},{obj},{rel}"])
+    return obj
+
+
+def git_stage_block(repo: Path, rel: str, work_text: str, from_line: int, to_line: int,
+                    n_lines: int) -> str:
+    work_lines = work_text.splitlines(keepends=True)
+    if len(work_lines) != n_lines:
+        raise ApiError(400, "line_count_mismatch", "工作稿行数与服务端不一致，请刷新后重试")
+    index_text = git_index_content(repo, rel) or ""
+    index_lines = index_text.splitlines(keepends=True)
+    new_text, picked = rebuild_pick(index_lines, work_lines, from_line, to_line)
+    if not picked:
+        raise ApiError(400, "no_block", "没有在这一处找到可暂存的改动，请刷新后重试")
+    if new_text == index_text:
+        raise ApiError(400, "no_diff", "这一处已在暂存区（没有可暂存的差异）")
+    if not new_text:
+        raise ApiError(400, "no_block", "这一处没有可暂存的内容")
+    return _write_index(repo, rel, new_text)
+
+
+def git_unstage_block(repo: Path, rel: str, from_line: int, to_line: int,
+                      n_lines: int) -> str | None:
+    index_text = git_index_content(repo, rel)
+    if index_text is None:
+        raise ApiError(400, "nothing_staged", "这个文件没有已暂存的内容")
+    head_text = git_head_content(repo, rel)
+    head_lines = (head_text or "").splitlines(keepends=True)
+    if len(head_lines) != n_lines:
+        raise ApiError(400, "line_count_mismatch", "HEAD 版本行数不一致（HEAD 可能已变），请刷新后重试")
+    new_text, picked = rebuild_pick(
+        head_lines, index_text.splitlines(keepends=True), from_line, to_line,
+        click="base", canvas="other",
+    )
+    if not picked:
+        raise ApiError(400, "no_block", "没有在这一处找到已暂存的内容，请刷新后重试")
+    if new_text == index_text:
+        raise ApiError(400, "no_diff", "这一处没有已暂存的内容可取消")
+    if not new_text and head_text is None:
+        try:
+            run_git_text(repo, ["rm", "--cached", "--", rel])
+        except ApiError:
+            run_git_text(repo, ["update-index", "--force-remove", "--", rel])
+        return None
+    return _write_index(repo, rel, new_text)
+
+
+def git_block(repo: Path, rel: str | None, action: str | None, from_line: int | None,
+              to_line: int | None, n_lines: int | None, text: str = "") -> dict:
+    if action not in ("stage", "unstage"):
+        raise ApiError(400, "bad_action", "action 只能是 stage 或 unstage")
+    if not rel or from_line is None or to_line is None or n_lines is None:
+        raise ApiError(400, "bad_request", "缺少 path/行号/n_lines")
+    try:
+        from_line, to_line, n_lines = int(from_line), int(to_line), int(n_lines)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "bad_range", "行号参数不是整数") from exc
+    if from_line < 1 or to_line < from_line:
+        raise ApiError(400, "bad_range", "行号参数不合法")
+    if action == "stage":
+        work_text = text if text != "" else resolve_file(repo, rel).read_text(encoding="utf-8", errors="replace")
+        obj = git_stage_block(repo, rel, work_text, from_line, to_line, n_lines)
+    else:
+        obj = git_unstage_block(repo, rel, from_line, to_line, n_lines)
+    return {"path": rel, "action": action, "index_sha": obj}
+
+
+# ---------- commit / remotes / refs ----------
+
+def refs(repo: Path) -> dict:
+    try:
+        raw = run_git_text(repo, [
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)",
+            "refs/heads", "refs/remotes", "refs/tags",
+        ])
+    except ApiError:
+        return {"local": [], "remote": [], "tags": [], "current": ""}
+    local, remote, tags = [], [], []
+    current = ""
+    for line in raw.splitlines():
+        parts = line.split("\0")
+        if len(parts) < 5:
+            continue
+        ref, sha, head, upstream, track = parts[:5]
+        if head.strip() == "*":
+            current = ref.replace("refs/heads/", "")
+        item = {"name": ref, "sha": sha, "upstream": upstream, "track": track}
+        if ref.startswith("refs/heads/"):
+            item["name"] = ref[len("refs/heads/"):]
+            local.append(item)
+        elif ref.startswith("refs/remotes/"):
+            item["name"] = ref[len("refs/remotes/"):]
+            remote.append(item)
+        elif ref.startswith("refs/tags/"):
+            item["name"] = ref[len("refs/tags/"):]
+            tags.append(item)
+    return {"local": local, "remote": remote, "tags": tags, "current": current}
+
+
+def branches(repo: Path) -> dict:
+    return refs(repo)
+
+
+def checkout(repo: Path, branch: str | None) -> dict:
+    if not branch:
+        raise ApiError(400, "branch_required", "缺少 branch")
+    run_git_text(repo, ["switch", branch])
+    return {"branch": branch}
+
+
+def create_branch(repo: Path, name: str | None, at: str | None = None) -> dict:
+    if not name or not name.strip():
+        raise ApiError(400, "branch_required", "缺少分支名")
+    name = name.strip()
+    cmd = ["switch", "-c", name]
+    if at:
+        cmd.append(at)
+    run_git_text(repo, cmd)
+    return {"branch": name}
+
+
+def create_tag(repo: Path, name: str | None, commit: str | None = None) -> dict:
+    if not name or not name.strip():
+        raise ApiError(400, "tag_required", "缺少标签名")
+    tag = name.strip()
+    cmd = ["tag", tag]
+    if commit:
+        cmd.append(commit)
+    run_git_text(repo, cmd)
+    return {"tag": tag}
+
+
+def commit(repo: Path, message: str | None) -> dict:
+    msg = (message or "").strip("\r\n")
+    if not msg.strip():
+        raise ApiError(400, "empty_message", "提交说明不能为空")
+    st = status(repo)
+    if not st["staged"]:
+        raise ApiError(400, "nothing_staged", "没有已暂存的改动")
+    run_git_text(repo, ["commit", "-F", "-"], input_text=message)
+    sha = run_git_text(repo, ["rev-parse", "HEAD"]).strip()
+    subject = run_git_text(repo, ["log", "-1", "--format=%s"]).strip()
+    return {"hash": sha, "subject": subject}
+
+
+def _current_branch(repo: Path) -> str:
+    try:
+        return run_git_text(repo, ["symbolic-ref", "--short", "-q", "HEAD"]).strip()
+    except ApiError as exc:
+        raise ApiError(400, "detached", "当前是 detached HEAD，不能做分支操作") from exc
+
+
+def _remote_exists(repo: Path, remote: str) -> bool:
+    try:
+        return remote in [x.strip() for x in run_git_text(repo, ["remote"]).splitlines()]
+    except ApiError:
+        return False
+
+
+def push(repo: Path, remote: str = "origin", branch: str | None = None) -> dict:
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    ref = branch or _current_branch(repo)
+    out = run_git_text(repo, ["push", remote, ref], timeout=30)
+    return {"remote": remote, "branch": ref, "output": out.strip()}
+
+
+def pull(repo: Path, remote: str = "origin", branch: str | None = None) -> dict:
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    ref = branch or _current_branch(repo)
+    try:
+        out = run_git_text(repo, ["pull", "--ff-only", remote, ref], timeout=30)
+    except ApiError as exc:
+        raise ApiError(409, "pull_not_ff", "本地与远程已分叉，请先处理；本工具不会自动 merge") from exc
+    return {"remote": remote, "branch": ref, "output": out.strip()}
+
+
+def fetch(repo: Path, remote: str = "origin") -> dict:
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    out = run_git_text(repo, ["fetch", remote], timeout=30)
+    return {"remote": remote, "output": out.strip()}
+
+
+def merge(repo: Path, branch: str | None) -> dict:
+    if not branch:
+        raise ApiError(400, "branch_required", "缺少要合并的分支")
+    try:
+        run_git_text(repo, ["merge", "--no-edit", branch], timeout=30)
+        return {"status": "merged", "conflicts": []}
+    except ApiError as exc:
+        st = status(repo)
+        if st["conflicts"]:
+            return {"status": "conflicts", "conflicts": st["conflicts"]}
+        raise exc
+
+
+def merge_abort(repo: Path) -> dict:
+    run_git_text(repo, ["merge", "--abort"])
+    return {"status": "aborted"}
+
+
+def reset(repo: Path, commit_hash: str | None, mode: str | None, confirm: bool = False) -> dict:
+    if not commit_hash:
+        raise ApiError(400, "commit_required", "缺少目标提交")
+    if mode not in ("soft", "mixed", "hard"):
+        raise ApiError(400, "bad_mode", "mode 只能是 soft/mixed/hard")
+    if mode == "hard" and not confirm:
+        raise ApiError(400, "confirm_required", "强行合并会丢弃未提交改动，需要确认")
+    flag = {"soft": "--soft", "mixed": "--mixed", "hard": "--hard"}[mode]
+    run_git_text(repo, ["reset", flag, commit_hash])
+    return {"commit": commit_hash, "mode": mode}
+
+
+# ---------- history ----------
+
+LOG_FORMAT = "%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e"
+
+
+def _parse_log(raw: str) -> list[dict]:
+    out = []
+    for rec in raw.split("\x1e"):
+        rec = rec.strip("\n\r")
+        if not rec:
+            continue
+        parts = rec.split("\x1f")
+        if len(parts) < 6:
+            continue
+        sha, parents, author, email, date, subject = parts[:6]
+        out.append({
+            "hash": sha,
+            "parents": [p for p in parents.split() if p],
+            "author": author,
+            "email": email,
+            "date": date,
+            "subject": subject,
+        })
+    return out
+
+
+def _ref_map(repo: Path) -> dict[str, list[dict]]:
+    r = refs(repo)
+    out: dict[str, list[dict]] = {}
+    for kind, key in (("branch", "local"), ("remote", "remote"), ("tag", "tags")):
+        for item in r[key]:
+            out.setdefault(item["sha"], []).append({"kind": kind, "name": item["name"]})
+    return out
+
+
+def log(repo: Path, skip: int = 0, limit: int = 50, q: str = "", branch: str = "",
+        path: str = "") -> dict:
+    skip = max(0, int(skip))
+    limit = max(1, min(int(limit), 1000))
+    args = ["log", "--date-order", "--parents", f"--format={LOG_FORMAT}"]
+    if branch:
+        args.append(branch)
+    else:
+        args.append("--all")
+    if path:
+        args.extend(["--", path])
+    try:
+        raw = run_git_text(repo, args, timeout=60)
+    except ApiError:
+        return {"commits": [], "has_more": False, "total": 0}
+    commits = _parse_log(raw)
+    refmap = _ref_map(repo)
+    needle = q.strip().lower()
+    if needle:
+        commits = [
+            c for c in commits
+            if needle in c["subject"].lower()
+            or needle in c["author"].lower()
+            or needle in c["hash"].lower()
+        ]
+    total = len(commits)
+    page = commits[skip:skip + limit]
+    for c in page:
+        c["refs"] = refmap.get(c["hash"], [])
+    return {"commits": page, "has_more": skip + limit < total, "total": total}
+
+
+def commit_detail(repo: Path, commit_hash: str | None) -> dict:
+    if not commit_hash:
+        raise ApiError(400, "commit_required", "缺少 hash")
+    fmt = "%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%b"
+    raw = run_git_text(repo, ["show", "-s", f"--format={fmt}", commit_hash])
+    parts = raw.split("\x1f")
+    if len(parts) < 7:
+        raise ApiError(404, "commit_not_found", "找不到这个提交")
+    sha, parents, author, email, date, subject, body = parts[:7]
+    name_status = run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-m", commit_hash])
+    numstat = run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", "--numstat", "-r", "-m", commit_hash])
+    adds: dict[str, tuple[int | None, int | None]] = {}
+    for line in numstat.splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 3:
+            a, d, p = cols[0], cols[1], cols[2]
+            adds[p] = (int(a) if a.isdigit() else None, int(d) if d.isdigit() else None)
+    files = []
+    seen: set[str] = set()
+    for line in name_status.splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 4 and cols[0].startswith("R"):
+            status, old, p = "R", cols[1], cols[2]
+        elif len(cols) >= 2:
+            status, old, p = cols[0][:1], None, cols[-1]
+        else:
+            continue
+        if p in seen:
+            continue
+        seen.add(p)
+        a, d = adds.get(p, (None, None))
+        files.append({"path": p, "old_path": old, "status": status, "additions": a, "deletions": d})
+    return {
+        "hash": sha,
+        "parents": [p for p in parents.split() if p],
+        "author": author,
+        "email": email,
+        "date": date,
+        "subject": subject,
+        "body": body,
+        "refs": _ref_map(repo).get(sha, []),
+        "files": files,
+    }
+
+
+def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
+    if not commit_hash or not path:
+        raise ApiError(400, "commit_required", "缺少 hash/path")
+    try:
+        parents = run_git_text(repo, ["rev-list", "--parents", "-n", "1", commit_hash]).split()
+    except ApiError as exc:
+        raise ApiError(404, "commit_not_found", "找不到这个提交") from exc
+    old_text = ""
+    if len(parents) > 1:
+        try:
+            old_text = run_git_text(repo, ["show", f"{parents[1]}:{path}"])
+        except ApiError:
+            old_text = ""
+    try:
+        new_text = run_git_text(repo, ["show", f"{commit_hash}:{path}"])
+    except ApiError:
+        new_text = ""
+    binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
+    return {
+        "path": path,
+        "old_text": None if binary else old_text,
+        "new_text": None if binary else new_text,
+        "binary": binary,
+    }

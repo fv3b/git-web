@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-web editor</title>
+<link rel="stylesheet" href="/web/editor.css">
+</head>
+<body>
+<div class="banner error" id="err-banner" style="display:none"></div>
+<div class="banner conf" id="conf-banner" style="display:none">
+  <b>磁盘上的文件刚被外部修改</b>，而本页还有未保存的编辑，两边可能冲突。
+  <span class="acts">
+    <button id="conf-reload" class="btn warn">重新加载（丢弃未保存）</button>
+    <button id="conf-overwrite" class="btn warn">保存覆盖磁盘</button>
+    <button id="conf-compare" class="btn">比较</button>
+  </span>
+</div>
+<div class="main">
+  <div class="editor-wrap">
+    <div id="editor"><div class="hint" style="padding:20px">加载中…</div></div>
+    <div class="statusbar">
+      <span id="sb-pos">行 1 : 列 1</span>
+      <span id="sb-cnt">0 字符</span>
+      <span class="sp"></span>
+      <span class="st-diskstate synced" id="sb-disk">已同步</span>
+      <span id="sb-dirty" class="dirty" style="display:none">● 未保存</span>
+      <span id="sb-dv" class="hint" style="display:none"></span>
+      <span id="sb-shortcuts">⌘S 保存 · ⌘Z 撤销</span>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<script src="/vendor/cm-bundle.js"></script>
+<script src="/web/editor-frame.js"></script>
+</body>
+</html>
