@@ -391,7 +391,7 @@
   }
 
   async function refreshBaselines() {
-    if (baselineInflight) return;
+    if (!cur || baselineInflight) return;
     baselineInflight = true;
     const my = ++switchToken;
     try {
