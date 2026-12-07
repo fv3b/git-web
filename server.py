@@ -109,6 +109,8 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.git_block(
             repo, data.get("path"), data.get("action"), data.get("from_line"),
             data.get("to_line"), data.get("n_lines"), data.get("text", ""),
+            data.get("base_from"), data.get("base_to"),
+            data.get("other_from"), data.get("other_to"),
         )}
     if path == "/api/commit" and method == "POST":
         repo = _repo_from(data, query)

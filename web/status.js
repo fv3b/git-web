@@ -515,7 +515,7 @@
     if (window.GitSplit) {
       GitSplit.drag($("status-split-v"), (ev) => {
         const r = bodyEl.getBoundingClientRect();
-        const pct = GitSplit.clamp(((ev.clientX - r.left) / Math.max(1, r.width)) * 100, 28, 72);
+        const pct = GitSplit.clamp(((ev.clientX - r.left) / Math.max(1, r.width)) * 100, 18, 72);
         state.listW = pct;
         bodyEl.style.setProperty("--status-list-w", pct + "%");
       }, () => GitSplit.save(LS_W, state.listW));

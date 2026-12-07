@@ -339,6 +339,12 @@ def stage_paths(repo: Path, paths: list[str], mode: str) -> dict:
     for rel in paths:
         resolve_file(repo, rel, must_exist=False)
     if mode == "stage":
+        # Whole-file staging has the same EOL problem as line staging: adding
+        # an LF worktree into a CRLF HEAD makes every line look changed.
+        for rel in paths:
+            path = resolve_file(repo, rel, must_exist=False)
+            if path.exists() and path.is_file():
+                _align_work_eol(repo, rel, _canonical_eol(repo, rel))
         run_git_text(repo, ["add", "--", *paths])
     elif mode == "unstage":
         run_git_text(repo, ["reset", "-q", "--", *paths])
@@ -448,23 +454,99 @@ def rebuild_pick(base_lines: list, other_lines: list, from_line: int, to_line: i
     return "".join(out), picked
 
 
-def _write_index(repo: Path, rel: str, new_text: str) -> str:
-    # Preserve the line ending of the existing index blob.  Normalizing to LF
-    # here would mark every line of a CRLF file as changed in SourceTree.
-    eol = "\n"
-    try:
-        raw = run_git_bytes(repo, ["show", f":{rel}"])
-        if b"\r\n" in raw:
-            eol = "\r\n"
-    except ApiError:
-        path = resolve_file(repo, rel, must_exist=False)
+def _uniform_eol(data: bytes) -> str | None:
+    if not data:
+        return None
+    crlf = data.count(b"\r\n")
+    lf = data.count(b"\n") - crlf
+    cr = data.count(b"\r") - crlf
+    kinds = [eol for eol, count in (("\r\n", crlf), ("\n", lf), ("\r", cr)) if count]
+    return kinds[0] if len(kinds) == 1 else None
+
+
+def _canonical_eol(repo: Path, rel: str) -> str:
+    # HEAD is the committed form; keep the index consistent with it.  Falling
+    # back to the index/worktree keeps new files in their own style.  A mixed
+    # file returns None from _uniform_eol, so try the next source.
+    for spec in (f"HEAD:{rel}", f":{rel}"):
         try:
-            if path.exists() and path.is_file() and b"\r\n" in path.read_bytes():
-                eol = "\r\n"
+            data = run_git_bytes(repo, ["show", spec])
+        except ApiError:
+            continue
+        eol = _uniform_eol(data)
+        if eol:
+            return eol
+    path = resolve_file(repo, rel, must_exist=False)
+    if path.exists() and path.is_file():
+        try:
+            eol = _uniform_eol(path.read_bytes())
         except OSError:
-            pass
-    text = new_text.replace("\r\n", "\n").replace("\r", "\n")
-    payload = text.replace("\n", eol) if eol != "\n" else text
+            eol = None
+        if eol:
+            return eol
+    return "\n"
+
+
+def _git_normalizes_eol(repo: Path, rel: str) -> bool:
+    try:
+        autocrlf = run_git_text(repo, ["config", "--get", "core.autocrlf"]).strip().lower()
+    except ApiError:
+        autocrlf = ""
+    if autocrlf in ("true", "input"):
+        return True
+    try:
+        attrs = run_git_text(repo, ["check-attr", "text", "eol", "--", rel])
+    except ApiError:
+        return False
+    for line in attrs.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3 and parts[2].strip() not in ("unspecified", "unset"):
+            return True
+    return False
+
+
+def _align_work_eol(repo: Path, rel: str, eol: str) -> str | None:
+    """Make the worktree use the same EOL as the index.
+
+    Without this, staging a line in a CRLF index / LF worktree file leaves Git
+    with a whole-file diff on the worktree side (and vice versa).  Repos that
+    let Git normalize EOLs (core.autocrlf / text attributes) are left alone.
+    Mixed-EOL files are also left alone because there is no single right answer.
+    """
+    path = resolve_file(repo, rel, must_exist=False)
+    if not path.exists() or not path.is_file() or path.is_symlink():
+        return None
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if _looks_binary(data):
+        return None
+    work_eol = _uniform_eol(data)
+    if not work_eol or work_eol == eol:
+        return None
+    if _git_normalizes_eol(repo, rel):
+        return None
+    text = data.decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if eol != "\n":
+        text = text.replace("\n", eol)
+    _atomic_write(path, text.encode("utf-8"))
+    return _sha256_file(path)
+
+
+def _write_index(repo: Path, rel: str, new_text: str, *, raw: bool = False,
+                 eol: str | None = None) -> str:
+    # Write raw bytes; Windows text mode would turn every LF into CRLF.  Use
+    # the committed EOL (not the possibly-contaminated index) so a bad index
+    # created by an older version gets cleaned up on the next stage.
+    if raw:
+        payload = new_text
+    else:
+        if eol is None:
+            eol = _canonical_eol(repo, rel)
+        text = new_text.replace("\r\n", "\n").replace("\r", "\n")
+        payload = text.replace("\n", eol) if eol != "\n" else text
     obj = run_git_bytes(
         repo,
         ["hash-object", "-w", f"--path={rel}", "--stdin"],
@@ -489,7 +571,10 @@ def git_stage_block(repo: Path, rel: str, work_text: str, from_line: int, to_lin
         raise ApiError(400, "no_diff", "这一处已在暂存区（没有可暂存的差异）")
     if not new_text:
         raise ApiError(400, "no_block", "这一处没有可暂存的内容")
-    return _write_index(repo, rel, new_text)
+    eol = _canonical_eol(repo, rel)
+    sha = _write_index(repo, rel, new_text, eol=eol)
+    _align_work_eol(repo, rel, eol)
+    return sha
 
 
 def git_unstage_block(repo: Path, rel: str, from_line: int, to_line: int,
@@ -515,14 +600,79 @@ def git_unstage_block(repo: Path, rel: str, from_line: int, to_line: int,
         except ApiError:
             run_git_text(repo, ["update-index", "--force-remove", "--", rel])
         return None
-    return _write_index(repo, rel, new_text)
+    eol = _canonical_eol(repo, rel)
+    sha = _write_index(repo, rel, new_text, eol=eol)
+    _align_work_eol(repo, rel, eol)
+    return sha
+
+
+def _splice_range(value, name: str, total: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "bad_range", f"{name} 不是整数") from exc
+    if number < 0 or number > total:
+        raise ApiError(400, "bad_range", f"{name} 行范围不合法")
+    return number
+
+
+def _splice_index(repo: Path, rel: str, action: str, base_start, base_end,
+                  other_start, other_end, text: str) -> tuple[str | None, str | None]:
+    """Replace one exact chunk using both sides' line ranges.
+
+    The old rebuild_pick() path recomputed a line diff and could hit a much
+    larger opcode than the chunk the user clicked.  The editor already knows
+    both ranges (original/current side), so splice them directly.
+    """
+    path = resolve_file(repo, rel, must_exist=False)
+    index_text = git_index_content(repo, rel)
+    head_text = git_head_content(repo, rel)
+    if action == "stage":
+        base_text = index_text or ""
+        work = text.replace("\r\n", "\n").replace("\r", "\n") if text is not None else ""
+        other_text = work
+    else:
+        base_text = head_text or ""
+        other_text = index_text or ""
+    base = base_text.splitlines(keepends=True)
+    other = other_text.splitlines(keepends=True)
+    bs = _splice_range(base_start, "base_from", len(base))
+    be = _splice_range(base_end, "base_to", len(base))
+    os_ = _splice_range(other_start, "other_from", len(other))
+    oe = _splice_range(other_end, "other_to", len(other))
+    if bs > be or os_ > oe:
+        raise ApiError(400, "bad_range", "行范围起止颠倒")
+    if action == "stage":
+        result = "".join(base[:bs] + other[os_:oe] + base[be:])
+    else:
+        result = "".join(other[:os_] + base[bs:be] + other[oe:])
+    if result == (index_text or ""):
+        raise ApiError(400, "no_diff", "这一处没有可操作的差异（可能已被处理）")
+    if action == "unstage" and not result and head_text is None:
+        _remove_from_index(repo, rel)
+        return None, _sha256_file(path)
+    if action == "stage" and not result and not path.exists():
+        _remove_from_index(repo, rel)
+        return None, None
+    eol = _canonical_eol(repo, rel)
+    sha = _write_index(repo, rel, result, eol=eol)
+    work_sha = _align_work_eol(repo, rel, eol)
+    return sha, work_sha
 
 
 def git_block(repo: Path, rel: str | None, action: str | None, from_line: int | None,
-              to_line: int | None, n_lines: int | None, text: str = "") -> dict:
+              to_line: int | None, n_lines: int | None, text: str = "",
+              base_from=None, base_to=None, other_from=None, other_to=None) -> dict:
     if action not in ("stage", "unstage"):
         raise ApiError(400, "bad_action", "action 只能是 stage 或 unstage")
-    if not rel or from_line is None or to_line is None or n_lines is None:
+    if not rel:
+        raise ApiError(400, "bad_request", "缺少 path")
+    if None not in (base_from, base_to, other_from, other_to):
+        obj, work_sha = _splice_index(
+            repo, rel, action, base_from, base_to, other_from, other_to, text,
+        )
+        return {"path": rel, "action": action, "index_sha": obj, "work_sha": work_sha}
+    if from_line is None or to_line is None or n_lines is None:
         raise ApiError(400, "bad_request", "缺少 path/行号/n_lines")
     try:
         from_line, to_line, n_lines = int(from_line), int(to_line), int(n_lines)
@@ -535,7 +685,9 @@ def git_block(repo: Path, rel: str | None, action: str | None, from_line: int | 
         obj = git_stage_block(repo, rel, work_text, from_line, to_line, n_lines)
     else:
         obj = git_unstage_block(repo, rel, from_line, to_line, n_lines)
-    return {"path": rel, "action": action, "index_sha": obj}
+    path = resolve_file(repo, rel, must_exist=False)
+    return {"path": rel, "action": action, "index_sha": obj,
+            "work_sha": _sha256_file(path)}
 
 
 # ---------- commit / remotes / refs ----------
@@ -1032,11 +1184,20 @@ def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tup
         return []
     if n == m:
         return [(i, i) for i in range(n)]
-    if n * m > 4000:
-        return [(i, i) for i in range(min(n, m))]
 
     def similarity(a: str, b: str) -> float:
         return difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio()
+
+    # A one-to-many block is usually one line split into several.  Pair the
+    # first line, then treat the rest as pure additions; the old DP would
+    # sometimes pair a later line and paint meaningless character fragments.
+    if n == 1 or m == 1:
+        if similarity(old_lines[0], new_lines[0]) >= 0.2:
+            return [(0, 0)]
+        return []
+
+    if n * m > 4000:
+        return [(i, i) for i in range(min(n, m))]
 
     score = [[0.0] * (m + 1) for _ in range(n + 1)]
     choice = [[""] * (m + 1) for _ in range(n + 1)]
@@ -1208,64 +1369,103 @@ def _selected_change_lines(base: list[str], other: list[str],
     """Apply or revert only the selected old/new lines of a diff.
 
     ``stage`` copies selected changes from other (worktree) into base (index).
-    ``unstage`` / ``discard`` move selected changes from other back to base.
+    ``unstage`` moves selected changes from other (index) back toward base (HEAD).
+    ``discard`` moves selected changes from other (worktree) back to base (index).
     """
-    sm = difflib.SequenceMatcher(
-        a=[x.rstrip("\r\n") for x in base],
-        b=[x.rstrip("\r\n") for x in other],
-        autojunk=False,
-    )
+    stage = action == "stage"
+    discard = action == "discard"
+    base_plain = [x.rstrip("\r\n") for x in base]
+    other_plain = [x.rstrip("\r\n") for x in other]
+    sm = difflib.SequenceMatcher(a=base_plain, b=other_plain, autojunk=False)
     out: list[str] = []
+
+    def old_selected(i: int) -> bool:
+        return (i + 1) in old_lines
+
+    def new_selected(j: int) -> bool:
+        return (j + 1) in new_lines
+
+    def emit_old(i: int) -> None:
+        selected = old_selected(i)
+        if discard:
+            if selected:
+                out.append(base[i])
+        elif stage:
+            if not selected:
+                out.append(base[i])
+        elif selected:  # unstage: put the deleted line back
+            out.append(base[i])
+
+    def emit_new(j: int) -> None:
+        selected = new_selected(j)
+        if discard:
+            if not selected:
+                out.append(other[j])
+        elif stage:
+            if selected:
+                out.append(other[j])
+        elif not selected:  # unstage: keep additions that are still staged
+            out.append(other[j])
+
+    def emit_pair(i: int, j: int) -> None:
+        old_hit = old_selected(i)
+        new_hit = new_selected(j)
+        if discard:
+            out.append(base[i] if (old_hit or new_hit) else other[j])
+        elif stage:
+            if old_hit and new_hit:
+                out.append(other[j])
+            elif old_hit:
+                pass  # stage the deletion only
+            elif new_hit:
+                # Stage the insertion only: keep the old line and add the new
+                # one, so Git sees an addition rather than a replacement.
+                out.append(base[i])
+                out.append(other[j])
+            else:
+                out.append(base[i])
+        else:  # unstage
+            if old_hit and new_hit:
+                out.append(base[i])
+            elif old_hit:
+                # Restore the deleted line but keep the still-staged addition.
+                out.append(base[i])
+                out.append(other[j])
+            elif new_hit:
+                pass  # remove the added line; the deletion stays staged
+            else:
+                out.append(other[j])
+
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
-            out.extend(other[j1:j2] if action != "stage" else base[i1:i2])
+            out.extend(base[i1:i2] if stage else other[j1:j2])
             continue
-        if action == "stage":
-            if tag == "replace" and (i2 - i1) == (j2 - j1):
-                for off in range(i2 - i1):
-                    old_hit = (i1 + off + 1) in old_lines
-                    new_hit = (j1 + off + 1) in new_lines
-                    if old_hit and new_hit:
-                        out.append(other[j1 + off])
-                    elif old_hit:
-                        pass  # stage the deletion only
-                    elif new_hit:
-                        # Stage the insertion only: keep the old line and add
-                        # the new one, so Git sees an addition rather than a
-                        # replacement.
-                        out.append(base[i1 + off])
-                        out.append(other[j1 + off])
-                    else:
-                        out.append(base[i1 + off])
-                continue
-            if tag in ("replace", "delete"):
-                for k in range(i1, i2):
-                    if (k + 1) not in old_lines:
-                        out.append(base[k])
-            if tag in ("replace", "insert"):
-                for k in range(j1, j2):
-                    if (k + 1) in new_lines:
-                        out.append(other[k])
-        else:
-            if tag == "replace":
-                if (i2 - i1) == (j2 - j1):
-                    for off in range(i2 - i1):
-                        old_hit = (i1 + off + 1) in old_lines
-                        new_hit = (j1 + off + 1) in new_lines
-                        out.append(base[i1 + off] if old_hit or new_hit else other[j1 + off])
-                else:
-                    hit = any((k + 1) in old_lines for k in range(i1, i2)) or any(
-                        (k + 1) in new_lines for k in range(j1, j2)
-                    )
-                    out.extend(base[i1:i2] if hit else other[j1:j2])
-            elif tag == "delete":
-                for k in range(i1, i2):
-                    if (k + 1) in old_lines:
-                        out.append(base[k])
-            elif tag == "insert":
-                for k in range(j1, j2):
-                    if (k + 1) not in new_lines:
-                        out.append(other[k])
+        if tag == "replace":
+            pairs = _align_replace_lines(base_plain[i1:i2], other_plain[j1:j2])
+            oi = nj = 0
+            for pi, pj in pairs:
+                while oi < pi:
+                    emit_old(i1 + oi)
+                    oi += 1
+                while nj < pj:
+                    emit_new(j1 + nj)
+                    nj += 1
+                emit_pair(i1 + pi, j1 + pj)
+                oi = pi + 1
+                nj = pj + 1
+            while oi < i2 - i1:
+                emit_old(i1 + oi)
+                oi += 1
+            while nj < j2 - j1:
+                emit_new(j1 + nj)
+                nj += 1
+            continue
+        if tag == "delete":
+            for k in range(i1, i2):
+                emit_old(k)
+        elif tag == "insert":
+            for k in range(j1, j2):
+                emit_new(k)
     return "".join(out)
 
 
@@ -1288,10 +1488,10 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
         raise ApiError(400, "no_lines", "没有选择行")
     path = resolve_file(repo, rel, must_exist=False)
     raw_work = path.read_text(encoding="utf-8", errors="replace", newline="") if path.exists() and path.is_file() else ""
-    work_eol = "\r\n" if "\r\n" in raw_work else "\n"
     work = raw_work.replace("\r\n", "\n").replace("\r", "\n")
     index = git_index_content(repo, rel)
     head = git_head_content(repo, rel)
+    eol = _canonical_eol(repo, rel)
     if action in ("stage", "discard"):
         base_text = _text_or_empty(index)
         other_text = work
@@ -1310,17 +1510,35 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
             except OSError:
                 pass
         else:
-            out_text = result.replace("\n", work_eol) if work_eol != "\n" else result
+            work_eol = eol
+            try:
+                raw_bytes = path.read_bytes()
+                work_eol = _uniform_eol(raw_bytes) or eol
+            except OSError:
+                pass
+            # With autocrlf/text attributes Git compares normalized text, so
+            # keep the worktree's own style; otherwise align it to HEAD so
+            # the discard does not leave a whole-file EOL diff.
+            if _git_normalizes_eol(repo, rel):
+                write_eol = work_eol
+            else:
+                write_eol = eol
+            out_text = result.replace("\r\n", "\n").replace("\r", "\n")
+            if write_eol != "\n":
+                out_text = out_text.replace("\n", write_eol)
             _atomic_write(path, out_text.encode("utf-8"))
-        return {"path": rel, "action": action}
+        return {"path": rel, "action": action, "work_sha": _sha256_file(path)}
     if action == "stage" and not result and not path.exists():
         _remove_from_index(repo, rel)
-        return {"path": rel, "action": action, "index_sha": None}
+        return {"path": rel, "action": action, "index_sha": None, "work_sha": None}
     if not result and action == "unstage" and head is None:
         _remove_from_index(repo, rel)
-        return {"path": rel, "action": action, "index_sha": None}
-    sha = _write_index(repo, rel, result)
-    return {"path": rel, "action": action, "index_sha": sha}
+        return {"path": rel, "action": action, "index_sha": None,
+                "work_sha": _sha256_file(path)}
+    sha = _write_index(repo, rel, result, eol=eol)
+    _align_work_eol(repo, rel, eol)
+    return {"path": rel, "action": action, "index_sha": sha,
+            "work_sha": _sha256_file(path)}
 
 
 def discard_paths(repo: Path, paths: list[str]) -> dict:

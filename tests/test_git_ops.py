@@ -129,6 +129,9 @@ class GitOpsTests(unittest.TestCase):
             (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
             git(repo, "add", "a.txt")
             git_ops.git_edit_lines(repo, "a.txt", "unstage", [], [2])
+            # Only the added line is unstaged; the deletion is still staged.
+            self.assertEqual(git(repo, "show", ":a.txt"), "one\nthree\n")
+            git_ops.git_edit_lines(repo, "a.txt", "unstage", [2], [])
             self.assertEqual(git(repo, "show", ":a.txt"), "one\ntwo\nthree\n")
 
     def test_git_edit_lines_does_not_rewrite_whole_crlf_file(self):
@@ -150,6 +153,138 @@ class GitOpsTests(unittest.TestCase):
             (repo / "a.txt").write_bytes(b"one\r\nTWO\r\nthree\r\n")
             git_ops.git_edit_lines(repo, "a.txt", "discard", [2], [2])
             self.assertEqual((repo / "a.txt").read_bytes(), b"one\r\ntwo\r\nthree\r\n")
+
+    def test_git_edit_lines_keeps_worktree_crlf_on_discard_with_autocrlf(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git(repo, "config", "core.autocrlf", "true")
+            (repo / "a.txt").write_bytes(b"one\r\nTWO\r\nthree\r\n")
+            git_ops.git_edit_lines(repo, "a.txt", "discard", [2], [2])
+            self.assertEqual((repo / "a.txt").read_bytes(), b"one\r\ntwo\r\nthree\r\n")
+
+    def test_git_edit_lines_unstages_deletion_keeps_addition(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git_ops.git_edit_lines(repo, "a.txt", "unstage", [2], [])
+            self.assertEqual(git(repo, "show", ":a.txt"), "one\ntwo\nTWO\nthree\n")
+
+    def test_git_edit_lines_unstages_one_line_in_uneven_replace(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "block")
+            (repo / "a.txt").write_text("a\nX\nY\ne\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git_ops.git_edit_lines(repo, "a.txt", "unstage", [2], [])
+            self.assertEqual(git(repo, "show", ":a.txt"), "a\nb\nX\nY\ne\n")
+            git_ops.git_edit_lines(repo, "a.txt", "unstage", [], [3])
+            self.assertEqual(git(repo, "show", ":a.txt"), "a\nb\nY\ne\n")
+
+    def test_git_edit_lines_aligns_worktree_eol_after_stage(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "crlf")
+            (repo / "a.txt").write_bytes(b"one\nTWO\nthree\n")
+            self.assertEqual(git(repo, "diff", "--numstat"), "3\t3\ta.txt\n")
+            git_ops.git_edit_lines(repo, "a.txt", "stage", [2], [2])
+            self.assertIn(b"\r\n", (repo / "a.txt").read_bytes())
+            self.assertEqual(git(repo, "diff", "--numstat"), "")
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "1\t1\ta.txt\n")
+
+    def test_stage_paths_aligns_worktree_eol(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "crlf")
+            (repo / "a.txt").write_bytes(b"one\nTWO\nthree\n")
+            self.assertEqual(git(repo, "diff", "--numstat"), "3\t3\ta.txt\n")
+            git_ops.stage_paths(repo, ["a.txt"], "stage")
+            self.assertIn(b"\r\n", (repo / "a.txt").read_bytes())
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "1\t1\ta.txt\n")
+            self.assertEqual(git(repo, "diff", "--numstat"), "")
+
+    def test_git_block_splices_only_clicked_chunk(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            lines = [f"line {i}\n" for i in range(1, 11)]
+            (repo / "a.txt").write_text("".join(lines), encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "lines")
+            lines[1] = "LINE two\n"
+            lines[7] = "LINE eight\n"
+            work = "".join(lines)
+            (repo / "a.txt").write_text(work, encoding="utf-8")
+            result = git_ops.git_block(
+                repo, "a.txt", "stage", None, None, None, work,
+                1, 2, 1, 2,
+            )
+            self.assertTrue(result["index_sha"])
+            index = git(repo, "show", ":a.txt")
+            self.assertIn("LINE two", index)
+            self.assertIn("line 8", index)
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "1\t1\ta.txt\n")
+            git_ops.git_block(repo, "a.txt", "unstage", None, None, None, "",
+                              1, 2, 1, 2)
+            self.assertEqual(git(repo, "show", ":a.txt"), "".join(
+                f"line {i}\n" for i in range(1, 11)
+            ))
+
+    def test_git_block_splices_insertion_and_deletion(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            lines = [f"line {i}\n" for i in range(1, 7)]
+            (repo / "a.txt").write_text("".join(lines), encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "lines")
+            work_lines = lines[:2] + ["insert a\n", "insert b\n"] + lines[2:]
+            work = "".join(work_lines)
+            (repo / "a.txt").write_text(work, encoding="utf-8")
+            git_ops.git_block(repo, "a.txt", "stage", None, None, None, work,
+                              2, 2, 2, 4)
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "2\t0\ta.txt\n")
+            git_ops.git_block(repo, "a.txt", "unstage", None, None, None, "",
+                              2, 2, 2, 4)
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "")
+            # Delete two lines from the index.
+            (repo / "a.txt").write_text("".join(lines[:2] + lines[4:]), encoding="utf-8")
+            git_ops.git_block(repo, "a.txt", "stage", None, None, None,
+                              "".join(lines[:2] + lines[4:]),
+                              2, 4, 2, 2)
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "0\t2\ta.txt\n")
+
+    def test_file_hunks_pairs_first_line_in_one_to_many_replace(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            head = (
+                "head\n"
+                "        })).then(function (rows) { return { plugins: rows.filter(Boolean), reserved: [] }; });\n"
+                "tail\n"
+            )
+            work = (
+                "head\n"
+                "        })).then(function (rows) {\n"
+                "          var result = { plugins: rows.filter(Boolean), reserved: [] };\n"
+                "        });\n"
+                "tail\n"
+            )
+            (repo / "a.txt").write_text(head, encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "one line")
+            (repo / "a.txt").write_text(work, encoding="utf-8")
+            hunks = git_ops.file_hunks(repo, "a.txt", "unstaged")["hunks"]
+            rows = [r for h in hunks for r in h["rows"]]
+            del_rows = [r for r in rows if r["type"] == "del"]
+            ins_rows = [r for r in rows if r["type"] == "ins"]
+            self.assertEqual(len(del_rows), 1)
+            self.assertIn("segments", del_rows[0])
+            self.assertIn("segments", ins_rows[0])
+            self.assertNotIn("segments", ins_rows[1])
 
     def test_open_folder_opens_parent_directory(self):
         with tempfile.TemporaryDirectory() as td:

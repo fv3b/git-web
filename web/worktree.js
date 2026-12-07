@@ -717,6 +717,24 @@
       post("/api/stage", { repo, paths, mode }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err"));
     }
 
+    async function deleteMany(paths) {
+      if (!paths.length) return;
+      if (!(await window.GitWeb.confirm("删除文件", `删除选中的 ${paths.length} 个文件？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
+      let ok = 0;
+      for (const path of paths) {
+        try {
+          await post("/api/file-delete", { repo, path, confirm: true });
+          ok++;
+          await closeTab(path);
+        } catch (e) {
+          window.GitWeb.toast(`删除 ${path} 失败：${e.message}`, "err");
+        }
+      }
+      await refreshTree();
+      window.GitWeb.refreshRepo().catch(() => {});
+      window.GitWeb.toast(ok ? `已删除 ${ok} 个文件` : "没有删除文件");
+    }
+
     function fileMenu(e, f) {
       const paths = state.selected.size ? [...state.selected] : [f.path];
       if (paths.length > 1) {
@@ -724,6 +742,7 @@
           { label: `暂存选中的 ${paths.length} 个文件`, run: () => stageMany(paths, "stage") },
           { label: `取消暂存选中的 ${paths.length} 个文件`, run: () => stageMany(paths, "unstage") },
           null,
+          { label: `删除选中的 ${paths.length} 个文件…`, danger: true, run: () => deleteMany(paths) },
           { label: `复制 ${paths.length} 个路径`, run: () => window.GitCtx && GitCtx.copy(paths.join("\n")) },
         ]);
         return;

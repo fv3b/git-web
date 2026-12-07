@@ -98,6 +98,15 @@
     if (t > f && t === doc.lineAt(t).from && l2 > l1) l2 -= 1;
     return [l1, Math.max(1, Math.max(l1, l2))];
   }
+  // 0-based, end-exclusive line range for a chunk side.  An empty range (pure
+  // insertion/deletion) collapses to [line, line].
+  function chunkLineRange(doc, from, to) {
+    const total = doc.length;
+    const f = Math.min(Math.max(from, 0), total), t = Math.min(Math.max(to, f), total);
+    const start = doc.lineAt(f).number - 1;
+    const end = t > f ? doc.lineAt(t - 1).number : start;
+    return [start, end];
+  }
   function baselineTextFor(v, d) {
     if (v === "unstaged") return d && d.index != null ? d.index : "";
     return d && d.snapshot != null ? d.snapshot : "";
@@ -117,8 +126,13 @@
     while (j < m) { out.push({ type: "add", text: b[j] }); j++; }
     return out;
   }
+  function splitLines(t) {
+    const x = String(t == null ? "" : t).split("\n");
+    if (x.length && x[x.length - 1] === "") x.pop();
+    return x;
+  }
   function diffBlocks(aText, bText, maxCells) {
-    const a = aText.split("\n"), b = bText.split("\n");
+    const a = splitLines(aText), b = splitLines(bText);
     if (a.length * b.length > (maxCells == null ? 3000000 : maxCells)) return null;
     const ops = lcsDiff(a, b);
     const out = []; let i = 0, pa = 0, pb = 0;
@@ -223,7 +237,13 @@
                 const showU = rangesHit(u, b1, b2, "b");
                 let showS = false;
                 const orig = origDocOf(view);
-                if (orig && s) { const [a1, a2] = sideRange(orig, c.fromA, c.toA); showS = rangesHit(s, a1, a2, "a"); }
+                if (orig && s) {
+                  if (diffView === "unstaged") showS = rangesHit(s, b1, b2, "b");
+                  else {
+                    const [a1, a2] = sideRange(orig, c.fromA, c.toA);
+                    showS = rangesHit(s, a1, a2, "a");
+                  }
+                }
                 btns = "r" + (showU ? "s" : "") + (showS ? "u" : "");
                 if (!showU && !showS) btns = "";
               }
@@ -242,13 +262,24 @@
     const c = findChunkAt(view.state, pos);
     if (!c) { flashToast("这一处没有可暂存的改动"); return; }
     const doIt = async () => {
-      const [l1, l2] = sideRange(view.state.doc, c.fromB, c.toB);
+      const info = computeStageInfo();
+      const [b1, b2] = chunkLineRange(view.state.doc, c.fromB, c.toB);
+      let block = (info.u || []).find((r) => sideHit(r.b1, r.b2, b1, b2));
+      if (!block && diffView === "unstaged") {
+        const orig = origDocOf(view) || view.state.doc;
+        const [a1, a2] = chunkLineRange(orig, c.fromA, c.toA);
+        block = { a1, a2, b1, b2 };
+      }
+      if (!block) { flashToast("这一处没有可暂存的改动"); return; }
       try {
         const r = await post("/api/git-block", {
-          repo, path: cur.path, action: "stage", from_line: l1, to_line: l2,
+          repo, path: cur.path, action: "stage",
+          base_from: block.a1, base_to: block.a2,
+          other_from: block.b1, other_to: block.b2,
           n_lines: realLineCount(view.state.doc), text: curText(),
         });
         if (r.index_sha) lastGit.index[cur.path] = r.index_sha;
+        if (r.work_sha && lastStat) { lastStat.sha = r.work_sha; if (buffer) buffer.diskSha = r.work_sha; }
         await refreshBaselines();
         flashToast("已暂存这一处改动（未 commit）");
         send("changed");
@@ -261,13 +292,30 @@
     if (!cur || !view) return;
     const c = findChunkAt(view.state, pos);
     if (!c) { flashToast("这一处没有已暂存的内容可取消"); return; }
+    const info = computeStageInfo();
     const orig = origDocOf(view) || view.state.doc;
-    const [l1, l2] = sideRange(orig, c.fromA, c.toA);
+    let block = null;
+    if (diffView === "unstaged") {
+      const [b1, b2] = chunkLineRange(view.state.doc, c.fromB, c.toB);
+      block = (info.s || []).find((r) => sideHit(r.b1, r.b2, b1, b2));
+    } else {
+      const [a1, a2] = chunkLineRange(orig, c.fromA, c.toA);
+      block = (info.s || []).find((r) => sideHit(r.a1, r.a2, a1, a2));
+    }
+    if (!block && diffView === "staged") {
+      const [a1, a2] = chunkLineRange(orig, c.fromA, c.toA);
+      const [b1, b2] = chunkLineRange(view.state.doc, c.fromB, c.toB);
+      block = { a1, a2, b1, b2 };
+    }
+    if (!block) { flashToast("这一处没有可暂存的改动"); return; }
     post("/api/git-block", {
-      repo, path: cur.path, action: "unstage", from_line: l1, to_line: l2,
-      n_lines: realLineCount(orig),
+      repo, path: cur.path, action: "unstage",
+      base_from: block.a1, base_to: block.a2,
+      other_from: block.b1, other_to: block.b2,
+      n_lines: realLineCount(view.state.doc),
     }).then(async (r) => {
       lastGit.index[cur.path] = r.index_sha;
+      if (r.work_sha && lastStat) { lastStat.sha = r.work_sha; if (buffer) buffer.diskSha = r.work_sha; }
       await refreshBaselines();
       if (diffView === "staged") applyDiffView();
       else flashToast("已取消这一处暂存");
