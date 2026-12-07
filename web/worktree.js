@@ -274,6 +274,12 @@
       if (tab && tab.editor) tab.editor.setDiffView(state.diffView);
     });
 
+    root.__refresh = async () => {
+      await refreshTree();
+      await refreshStatus();
+      for (const tab of state.tabs) if (tab.editor) tab.editor.refresh();
+    };
+
     refreshTree().then(() => {
       refreshStatus();
       if (initialPath) openFile(initialPath);
@@ -282,5 +288,5 @@
     });
   }
 
-  window.GitWorktree = { mount };
+  window.GitWorktree = { mount, refresh: (root) => root?.__refresh?.() };
 })();

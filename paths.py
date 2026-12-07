@@ -82,6 +82,8 @@ def resolve_file(repo: Path, rel: str | None, *, must_exist: bool = True) -> Pat
     parts = [part for part in raw.split("/") if part not in ("", ".")]
     if any(part == ".." for part in parts):
         raise ApiError(400, "path_escape", "文件路径越界")
+    if any(part == ".git" for part in parts):
+        raise ApiError(400, "path_escape", "不能操作 .git 内部路径")
     target = repo.joinpath(*parts)
     base = target if target.exists() else target.parent
     try:

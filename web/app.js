@@ -229,6 +229,8 @@
         worktreeEl = document.createElement("div");
         worktreeEl.className = "view-root";
         window.GitWorktree.mount(worktreeEl, state.repo, state.info, state.path);
+      } else {
+        window.GitWorktree.refresh(worktreeEl);
       }
       $("app").replaceChildren(worktreeEl);
     }

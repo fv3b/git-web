@@ -41,7 +41,7 @@ class PathTests(unittest.TestCase):
     def test_file_escape_rejected(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
-            for rel in ("../outside", "/etc/passwd", "a/../../outside"):
+            for rel in ("../outside", "/etc/passwd", "a/../../outside", ".git/config"):
                 with self.assertRaises(paths.ApiError) as ctx:
                     paths.resolve_file(repo, rel)
                 self.assertEqual(ctx.exception.code, "path_escape")
