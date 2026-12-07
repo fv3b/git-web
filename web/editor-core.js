@@ -58,6 +58,112 @@
     return list;
   }
 
+  function splitKeep(text) {
+    const out = [];
+    let start = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      if (text.charCodeAt(i) === 10) {
+        out.push({ text: text.slice(start, i + 1), start, end: i + 1 });
+        start = i + 1;
+      }
+    }
+    if (start < text.length) out.push({ text: text.slice(start), start, end: text.length });
+    return out;
+  }
+
+  function diffChunk(fromA, toA, fromB, toB) {
+    return {
+      fromA, toA, fromB, toB,
+      offset(dA, dB) {
+        const dy = dB === undefined ? dA : dB;
+        return diffChunk(fromA + dA, toA + dA, fromB + dy, toB + dy);
+      },
+      get endA() { return Math.max(fromA, toA - 1); },
+      get endB() { return Math.max(fromB, toB - 1); },
+    };
+  }
+
+  // CodeMirror's character diff can align a moved identical line with the
+  // wrong neighbour, leaving only a quote/semicolon highlighted.  Match exact
+  // lines first; only run the character diff inside the changed gaps.
+  let nativeMergeDiff = null;
+
+  function mergeDiff(aText, bText, baseDiff) {
+    const fallback = window.CM && (window.CM.customMergeDiff && !window.CM.customMergeDiff.__lineAligned
+      ? window.CM.customMergeDiff
+      : window.CM.cmDefaultDiff);
+    const base = baseDiff || nativeMergeDiff || fallback;
+    if (!base) return [];
+    const a = String(aText == null ? "" : aText);
+    const b = String(bText == null ? "" : bText);
+    const aLines = splitKeep(a);
+    const bLines = splitKeep(b);
+    if (!aLines.length || !bLines.length) return base(a, b);
+    if (aLines.length * bLines.length > 4000000) return base(a, b);
+
+    const n = aLines.length, m = bLines.length;
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i -= 1) {
+      for (let j = m - 1; j >= 0; j -= 1) {
+        dp[i][j] = aLines[i].text === bLines[j].text
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const matches = [];
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (aLines[i].text === bLines[j].text) {
+        matches.push([i, j]);
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    if (!matches.length) return base(a, b);
+
+    const out = [];
+    const push = (chunk) => {
+      if (chunk && (chunk.fromA !== chunk.toA || chunk.fromB !== chunk.toB)) out.push(chunk);
+    };
+    const gap = (aFrom, aTo, bFrom, bTo) => {
+      const aStart = aFrom < aTo ? aLines[aFrom].start : (aTo < aLines.length ? aLines[aTo].start : a.length);
+      const aEnd = aFrom < aTo ? aLines[aTo - 1].end : aStart;
+      const bStart = bFrom < bTo ? bLines[bFrom].start : (bTo < bLines.length ? bLines[bTo].start : b.length);
+      const bEnd = bFrom < bTo ? bLines[bTo - 1].end : bStart;
+      if (aFrom === aTo && bFrom === bTo) return;
+      if (aFrom === aTo || bFrom === bTo) {
+        push(diffChunk(aStart, aEnd, bStart, bEnd));
+        return;
+      }
+      const chunks = base(a.slice(aStart, aEnd), b.slice(bStart, bEnd));
+      for (const c of chunks || []) {
+        push(diffChunk(aStart + c.fromA, aStart + c.toA, bStart + c.fromB, bStart + c.toB));
+      }
+    };
+
+    let pa = 0, pb = 0;
+    for (const [ai, bj] of matches) {
+      gap(pa, ai, pb, bj);
+      pa = ai + 1;
+      pb = bj + 1;
+    }
+    gap(pa, n, pb, m);
+    return out;
+  }
+
+  function patchMergeDiff(CM) {
+    if (!CM || !CM.customMergeDiff || CM.customMergeDiff.__lineAligned) return;
+    const base = CM.customMergeDiff;
+    nativeMergeDiff = base;
+    const wrapped = (aText, bText) => mergeDiff(aText, bText, base);
+    wrapped.__lineAligned = true;
+    CM.customMergeDiff = wrapped;
+  }
+
   const COPY_LINES_KEY = "git-web.copyWithLines";
   const COPY_DELETED_KEY = "git-web.copyWithDeleted";
 
@@ -218,8 +324,9 @@
     refresh();
   }
 
+  patchMergeDiff(window.CM);
   window.GitEditorCore = {
     extensions, extraBindings, copySelection, installCopy, bindCopyControls,
-    copyOptions,
+    copyOptions, mergeDiff,
   };
 })();
