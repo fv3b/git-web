@@ -371,20 +371,27 @@ def delete_file(repo: Path, rel: str) -> dict:
 
 
 def rename_file(repo: Path, old: str, new: str) -> dict:
-    src = resolve_file(repo, old, must_exist=True)
+    src = resolve_file(repo, old, must_exist=False)
+    if not src.exists():
+        raise ApiError(404, "file_not_found", f"文件或目录不存在：{old}")
     dst = resolve_file(repo, new, must_exist=False)
     if dst.exists():
         raise ApiError(409, "file_exists", f"目标已存在：{new}")
+    if src.is_dir() and (dst == src or src in dst.parents):
+        raise ApiError(400, "bad_target", "不能把目录移动到自身或子目录里")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        run_git_text(repo, ["ls-files", "--error-unmatch", "--", old])
-        tracked = True
-    except ApiError:
-        tracked = False
-    if tracked:
-        run_git_text(repo, ["mv", "--", old, new])
-    else:
+    if src.is_dir():
         shutil.move(str(src), str(dst))
+    else:
+        try:
+            run_git_text(repo, ["ls-files", "--error-unmatch", "--", old])
+            tracked = True
+        except ApiError:
+            tracked = False
+        if tracked:
+            run_git_text(repo, ["mv", "--", old, new])
+        else:
+            shutil.move(str(src), str(dst))
     return {"old": old, "new": new}
 
 
@@ -1018,6 +1025,51 @@ def _inline_segments(old_text: str, new_text: str) -> tuple[list[dict], list[dic
     return old_parts, new_parts
 
 
+def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tuple[int, int]]:
+    """Monotonic line pairing for replace blocks of unequal length."""
+    n, m = len(old_lines), len(new_lines)
+    if n == 0 or m == 0:
+        return []
+    if n == m:
+        return [(i, i) for i in range(n)]
+    if n * m > 4000:
+        return [(i, i) for i in range(min(n, m))]
+
+    def similarity(a: str, b: str) -> float:
+        return difflib.SequenceMatcher(a=a, b=b, autojunk=False).ratio()
+
+    score = [[0.0] * (m + 1) for _ in range(n + 1)]
+    choice = [[""] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            pair = score[i - 1][j - 1] + similarity(old_lines[i - 1], new_lines[j - 1]) - 0.35
+            up = score[i - 1][j]
+            left = score[i][j - 1]
+            if pair >= up and pair >= left:
+                score[i][j] = pair
+                choice[i][j] = "pair"
+            elif up >= left:
+                score[i][j] = up
+                choice[i][j] = "up"
+            else:
+                score[i][j] = left
+                choice[i][j] = "left"
+    pairs: list[tuple[int, int]] = []
+    i, j = n, m
+    while i > 0 and j > 0:
+        c = choice[i][j]
+        if c == "pair":
+            pairs.append((i - 1, j - 1))
+            i -= 1
+            j -= 1
+        elif c == "up":
+            i -= 1
+        else:
+            j -= 1
+    pairs.reverse()
+    return pairs
+
+
 def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
     old = old_text.splitlines()
     new = new_text.splitlines()
@@ -1030,15 +1082,31 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
                 rows.append({"type": "equal", "old": i1 + k + 1, "new": j1 + k + 1, "text": old[i1 + k]})
             continue
         start = len(rows)
-        if tag == "replace" and (i2 - i1) == (j2 - j1):
-            # Pair modified lines so the frontend can highlight the changed
-            # middle of each line, like the file-management merge view.
-            for k in range(i2 - i1):
-                old_segs, new_segs = _inline_segments(old[i1 + k], new[j1 + k])
-                rows.append({"type": "del", "old": i1 + k + 1, "new": None,
-                             "text": old[i1 + k], "segments": old_segs})
-                rows.append({"type": "ins", "old": None, "new": j1 + k + 1,
-                             "text": new[j1 + k], "segments": new_segs})
+        if tag == "replace":
+            old_block = old[i1:i2]
+            new_block = new[j1:j2]
+            pairs = _align_replace_lines(old_block, new_block)
+            oi = nj = 0
+            for pi, pj in pairs:
+                while oi < pi:
+                    rows.append({"type": "del", "old": i1 + oi + 1, "new": None, "text": old_block[oi]})
+                    oi += 1
+                while nj < pj:
+                    rows.append({"type": "ins", "old": None, "new": j1 + nj + 1, "text": new_block[nj]})
+                    nj += 1
+                old_segs, new_segs = _inline_segments(old_block[pi], new_block[pj])
+                rows.append({"type": "del", "old": i1 + pi + 1, "new": None,
+                             "text": old_block[pi], "segments": old_segs})
+                rows.append({"type": "ins", "old": None, "new": j1 + pj + 1,
+                             "text": new_block[pj], "segments": new_segs})
+                oi = pi + 1
+                nj = pj + 1
+            while oi < len(old_block):
+                rows.append({"type": "del", "old": i1 + oi + 1, "new": None, "text": old_block[oi]})
+                oi += 1
+            while nj < len(new_block):
+                rows.append({"type": "ins", "old": None, "new": j1 + nj + 1, "text": new_block[nj]})
+                nj += 1
         else:
             for k in range(i2 - i1):
                 rows.append({"type": "del", "old": i1 + k + 1, "new": None, "text": old[i1 + k]})

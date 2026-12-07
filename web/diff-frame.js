@@ -22,6 +22,7 @@
       state: CM.EditorState.create({ doc: newText, extensions: ext }),
       parent: host,
     });
+    window.GitEditorCore.installCopy(view, CM);
   }
   host.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -30,8 +31,9 @@
     if (!v) { GitCtx.menu(e, [{ label: "全选", run: () => {} }]); return; }
     const ranges = v.state.selection.ranges.filter((r) => !r.empty);
     const selected = ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join("\n");
+    const copyText = window.GitEditorCore ? window.GitEditorCore.copySelection(v, CM) : selected;
     GitCtx.menu(e, [
-      { label: "复制", disabled: !selected, run: () => GitCtx.copy(selected) },
+      { label: "复制", disabled: !selected, run: () => GitCtx.copy(copyText) },
       { label: "全选", run: () => { v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } }); v.focus(); } },
     ]);
   });
@@ -41,5 +43,6 @@
     if (msg.type === "init") render(msg.oldText, msg.newText);
     if (msg.type === "destroy" && view) { view.destroy(); view = null; }
   });
+  window.GitEditorCore.bindCopyControls(document, () => view, CM);
   parent.postMessage({ source: "git-web-diff", type: "ready" }, "*");
 })();

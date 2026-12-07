@@ -159,6 +159,15 @@ class GitOpsTests(unittest.TestCase):
             start.assert_called_once()
             self.assertEqual(Path(got["path"]), repo.resolve())
 
+    def test_rename_file_supports_directories(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "sub").mkdir()
+            (repo / "sub" / "x.txt").write_text("x\n", encoding="utf-8")
+            git_ops.rename_file(repo, "sub", "moved")
+            self.assertTrue((repo / "moved" / "x.txt").exists())
+            self.assertFalse((repo / "sub").exists())
+
     def test_discard_paths_restores_tracked_and_removes_untracked(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

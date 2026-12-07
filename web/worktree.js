@@ -15,6 +15,7 @@
   function mount(root, repo, info, initialPath) {
     const state = {
       repo, info, files: [], tabs: [], active: null, filter: "",
+      selected: new Set(), selAnchor: null,
       mode: "changed",
       layout: readStr(LS_LAYOUT, "tree") === "flat" ? "flat" : "tree",
       showHidden: readBool(LS_HIDDEN),
@@ -35,9 +36,6 @@
             <span class="mode-switch" id="file-mode">
               <button data-mode="changed" title="只看有改动的文件">改动</button><button data-mode="all" title="显示全部文件">全部</button>
             </span>
-            <select id="file-layout" title="文件列表展示方式：树状 / 平铺">
-              <option value="tree">树状</option><option value="flat">平铺</option>
-            </select>
             <span id="tree-count" class="tree-count"></span>
             <span class="sp"></span>
             <button class="icon-btn text-btn" id="tree-expand" title="全部展开">展开</button>
@@ -65,9 +63,21 @@
     const tabsEl = $("doc-tabs");
     const host = $("editor-host");
     const modeEl = $("file-mode");
-    const layoutEl = $("file-layout");
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
     const worktreeEl = root.querySelector(".worktree");
+    const filePaneEl = root.querySelector(".file-pane");
+    const treeToolbarEl = root.querySelector(".tree-toolbar");
+    const updateToolbarCompact = () => {
+      treeToolbarEl.classList.toggle("compact", filePaneEl.clientWidth < 270);
+    };
+    let toolbarObserver = null;
+    if (window.ResizeObserver) {
+      toolbarObserver = new ResizeObserver(updateToolbarCompact);
+      toolbarObserver.observe(filePaneEl);
+    } else {
+      window.addEventListener("resize", updateToolbarCompact);
+    }
+    updateToolbarCompact();
     if (window.GitSplit) {
       const saved = GitSplit.num("git-web.filePaneW", 260);
       worktreeEl.style.setProperty("--file-pane-w", saved + "px");
@@ -84,11 +94,9 @@
     }
 
     function layoutUi() {
-      layoutEl.value = state.layout;
       const flat = state.layout === "flat";
       $("tree-expand").hidden = flat;
       $("tree-collapse").hidden = flat;
-      layoutEl.title = flat ? "当前：平铺；切回树状" : "当前：树状；切到平铺";
     }
 
     function statusBadge(s) {
@@ -136,7 +144,9 @@
 
     function fileRow(f, flat) {
       const row = document.createElement("div");
-      row.className = "tree-row file-row" + (state.active === f.path ? " active" : "");
+      row.className = "tree-row file-row" + (flat ? " flat-row" : "") +
+        (state.selected.has(f.path) ? " sel" : "") +
+        (state.active === f.path ? " active" : "");
       row.dataset.path = f.path;
       row.title = f.path;
       row.draggable = state.layout === "tree";
@@ -146,6 +156,13 @@
         ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`
         : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`;
       row.onclick = (e) => {
+        const additive = e.ctrlKey || e.metaKey;
+        const range = e.shiftKey;
+        if (additive || range) {
+          if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
+          selectRow(f.path, additive, range);
+          return;
+        }
         if (state.pendingPath === f.path && state.clickTimer) {
           clearTimeout(state.clickTimer);
           state.clickTimer = null;
@@ -155,19 +172,30 @@
           return;
         }
         if (state.clickTimer) clearTimeout(state.clickTimer);
-        const forceTab = e.ctrlKey || e.metaKey;
+        selectRow(f.path, false, false);
         state.pendingPath = f.path;
         state.clickTimer = setTimeout(() => {
           state.clickTimer = null;
           state.pendingPath = null;
-          openFile(f.path, forceTab);
+          openFile(f.path, false);
         }, 320);
       };
-      row.oncontextmenu = (e) => { e.preventDefault(); fileMenu(e, f); };
+      row.oncontextmenu = (e) => {
+        e.preventDefault();
+        if (!state.selected.has(f.path)) selectRow(f.path, false, false);
+        fileMenu(e, f);
+      };
       if (state.layout === "tree") {
         row.addEventListener("dragstart", (e) => {
           if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
-          e.dataTransfer.setData("text/plain", JSON.stringify({ move: f.path }));
+          if (!state.selected.has(f.path)) {
+            state.selected.clear();
+            state.selected.add(f.path);
+            state.selAnchor = f.path;
+            syncSelection();
+          }
+          const paths = [...state.selected].filter((p) => p === f.path || state.selected.has(p));
+          e.dataTransfer.setData("text/plain", JSON.stringify({ move: paths }));
           e.dataTransfer.effectAllowed = "move";
         });
       }
@@ -176,10 +204,41 @@
 
     function renderFlat(files) {
       const wrap = document.createElement("div");
+      wrap.className = "flat-list";
       for (const f of files.slice().sort((a, b) => a.path.localeCompare(b.path))) {
         wrap.appendChild(fileRow(f, true));
       }
       return wrap;
+    }
+
+    function fileOrder() {
+      return [...$("file-tree").querySelectorAll(".file-row")].map((x) => x.dataset.path);
+    }
+
+    function syncSelection() {
+      for (const row of $("file-tree").querySelectorAll(".file-row")) {
+        row.classList.toggle("sel", state.selected.has(row.dataset.path));
+      }
+    }
+
+    function selectRow(path, additive, range) {
+      const order = fileOrder();
+      if (range && state.selAnchor && order.includes(state.selAnchor) && order.includes(path)) {
+        if (!additive) state.selected.clear();
+        const a = order.indexOf(state.selAnchor);
+        const b = order.indexOf(path);
+        const [lo, hi] = a <= b ? [a, b] : [b, a];
+        for (let i = lo; i <= hi; i++) state.selected.add(order[i]);
+      } else if (additive) {
+        if (state.selected.has(path)) state.selected.delete(path);
+        else state.selected.add(path);
+        state.selAnchor = path;
+      } else {
+        state.selected.clear();
+        state.selected.add(path);
+        state.selAnchor = path;
+      }
+      syncSelection();
     }
 
     function renderTree() {
@@ -214,6 +273,7 @@
     function syncActiveRow() {
       const rows = [...$("file-tree").querySelectorAll(".file-row")];
       for (const row of rows) row.classList.toggle("active", row.dataset.path === state.active);
+      syncSelection();
       if (!state.active) return;
       const active = rows.find((x) => x.dataset.path === state.active);
       if (active) active.scrollIntoView({ block: "nearest" });
@@ -246,6 +306,12 @@
         const body = document.createElement("div");
         if (!open) body.className = "closed";
         body.appendChild(renderNode(child, dirPath, depth + 1));
+        head.draggable = true;
+        head.addEventListener("dragstart", (e) => {
+          if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
+          e.dataTransfer.setData("text/plain", JSON.stringify({ move: [dirPath], dir: true }));
+          e.dataTransfer.effectAllowed = "move";
+        });
         head.onclick = () => {
           const now = isOpen(dirPath);
           if (now) { state.closedDirs.add(dirPath); state.openDirs.delete(dirPath); }
@@ -267,7 +333,7 @@
           head.classList.remove("drop-target");
           let data = null;
           try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch (err) {}
-          if (data && data.move) moveFile(data.move, dirPath);
+          if (data && data.move) moveFiles(Array.isArray(data.move) ? data.move : [data.move], dirPath, !!data.dir);
         };
         head.oncontextmenu = (e) => {
           e.preventDefault();
@@ -362,6 +428,13 @@
 
     function activate(path) {
       state.active = path;
+      state.selected.clear();
+      if (path) {
+        state.selected.add(path);
+        state.selAnchor = path;
+      } else {
+        state.selAnchor = null;
+      }
       for (const tab of state.tabs) tab.panel.classList.toggle("active", tab.path === path);
       renderTabs();
       const tab = state.tabs.find((t) => t.path === path);
@@ -424,7 +497,14 @@
       if (state.active === path) {
         state.active = state.tabs.length ? state.tabs[Math.max(0, i - 1)].path : null;
         if (state.active) { activate(state.active); revealPath(state.active); }
-        else { host.innerHTML = `<div class="hint pad">选择左侧文件开始编辑</div>`; renderTabs(); syncActiveRow(); window.GitWeb.setDirty(false); }
+        else {
+          host.innerHTML = `<div class="hint pad">选择左侧文件开始编辑</div>`;
+          state.selected.clear();
+          state.selAnchor = null;
+          renderTabs();
+          syncActiveRow();
+          window.GitWeb.setDirty(false);
+        }
       } else renderTabs();
     }
 
@@ -475,7 +555,31 @@
         }
         return row;
       };
+      const layoutTitle = document.createElement("div");
+      layoutTitle.className = "filter-section-title";
+      layoutTitle.textContent = "列表展示";
+      const layoutRow = document.createElement("div");
+      layoutRow.className = "filter-layout";
+      for (const [value, label] of [["tree", "树状"], ["flat", "平铺"]]) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn tiny" + (state.layout === value ? " primary" : "");
+        b.textContent = label;
+        b.onclick = () => {
+          if (state.layout !== value) {
+            state.layout = value;
+            writeStr(LS_LAYOUT, value);
+            layoutUi();
+            renderTree();
+            layoutRow.querySelectorAll("button").forEach((x) => x.classList.toggle("primary", x === b));
+          }
+          close();
+        };
+        layoutRow.appendChild(b);
+      }
       wrap.append(
+        layoutTitle,
+        layoutRow,
         mk("显示隐藏文件", state.showHidden, (v) => {
           state.showHidden = v; writeBool(LS_HIDDEN, v); refreshTree().catch((err) => window.GitWeb.toast(err.message, "err"));
         }),
@@ -522,6 +626,9 @@
         }
         await refreshTree();
         if (tab && wasActive) await openFile(newPath);
+        state.selected.clear();
+        if (state.active) { state.selected.add(state.active); state.selAnchor = state.active; }
+        syncSelection();
         window.GitWeb.refreshRepo().catch(() => {});
         window.GitWeb.toast(message || "已更新");
         return true;
@@ -531,11 +638,44 @@
       }
     }
 
-    function moveFile(path, dir) {
-      const base = path.split("/").pop();
-      const target = (dir ? dir + "/" : "") + base;
-      if (target === path) return;
-      movePath(path, target, `已移动到 ${dir || "仓库根"}`);
+    async function moveFiles(paths, dir, isDir) {
+      const moves = [...new Set(paths)].map((oldPath) => {
+        const base = oldPath.split("/").pop();
+        return { oldPath, newPath: (dir ? dir + "/" : "") + base };
+      }).filter((m) => m.oldPath !== m.newPath)
+        .filter((m) => !(isDir && (dir === m.oldPath || (dir || "").startsWith(m.oldPath + "/"))));
+      if (!moves.length) return;
+      const activeOld = state.active;
+      const affected = (m) => state.tabs.filter((t) =>
+        t.path === m.oldPath || (isDir && t.path.startsWith(m.oldPath + "/")));
+      const dirty = moves.flatMap(affected).filter((t) => t.dirty);
+      if (dirty.length && !(await window.GitWeb.confirm("移动文件", `${dirty.length} 个打开的文件有未保存修改，继续移动会关闭这些标签。`, { okLabel: "移动", danger: true }))) return;
+      try {
+        for (const m of moves) await post("/api/file-rename", { repo, old: m.oldPath, new: m.newPath });
+        for (const m of moves) {
+          for (const tab of affected(m)) { tab.dirty = false; await closeTab(tab.path); }
+        }
+        await refreshTree();
+        let activeNew = null;
+        if (activeOld) {
+          const exact = moves.find((m) => m.oldPath === activeOld);
+          if (exact) activeNew = exact.newPath;
+          else if (isDir) {
+            const parent = moves.find((m) => activeOld.startsWith(m.oldPath + "/"));
+            if (parent) activeNew = parent.newPath + activeOld.slice(parent.oldPath.length);
+          }
+        }
+        if (activeNew) await openFile(activeNew);
+        state.selected.clear();
+        if (state.active) { state.selected.add(state.active); state.selAnchor = state.active; }
+        syncSelection();
+        window.GitWeb.refreshRepo().catch(() => {});
+        window.GitWeb.toast(moves.length === 1 ? `已移动到 ${dir || "仓库根"}` : `已移动 ${moves.length} 个${isDir ? "目录" : "文件"}`);
+      } catch (e) {
+        window.GitWeb.toast("移动失败：" + e.message, "err");
+        await refreshTree();
+        window.GitWeb.refreshRepo().catch(() => {});
+      }
     }
 
     async function startRename(path, row) {
@@ -572,14 +712,29 @@
       input.ondblclick = (e) => e.stopPropagation();
     }
 
+    function stageMany(paths, mode) {
+      if (!paths.length) return;
+      post("/api/stage", { repo, paths, mode }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err"));
+    }
+
     function fileMenu(e, f) {
+      const paths = state.selected.size ? [...state.selected] : [f.path];
+      if (paths.length > 1) {
+        menuAt(e, [
+          { label: `暂存选中的 ${paths.length} 个文件`, run: () => stageMany(paths, "stage") },
+          { label: `取消暂存选中的 ${paths.length} 个文件`, run: () => stageMany(paths, "unstage") },
+          null,
+          { label: `复制 ${paths.length} 个路径`, run: () => window.GitCtx && GitCtx.copy(paths.join("\n")) },
+        ]);
+        return;
+      }
       menuAt(e, [
         { label: "打开", run: () => openFile(f.path) },
         { label: "查看历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: f.path }) },
         { label: "打开所在文件夹", run: () => openFolder(f.path) },
         null,
-        { label: "暂存整个文件", run: () => post("/api/stage", { repo, paths: [f.path], mode: "stage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },
-        { label: "取消暂存", run: () => post("/api/stage", { repo, paths: [f.path], mode: "unstage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },
+        { label: "暂存整个文件", run: () => stageMany([f.path], "stage") },
+        { label: "取消暂存", run: () => stageMany([f.path], "unstage") },
         null,
         { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
         { label: "重命名…", run: async () => {
@@ -615,12 +770,6 @@
       const tab = state.tabs.find((t) => t.path === state.active);
       if (tab && tab.editor) tab.editor.save();
     };
-    layoutEl.onchange = () => {
-      state.layout = layoutEl.value === "flat" ? "flat" : "tree";
-      writeStr(LS_LAYOUT, state.layout);
-      layoutUi();
-      renderTree();
-    };
     const onStorageLayout = (e) => {
       if (e.key !== LS_LAYOUT) return;
       state.layout = e.newValue === "flat" ? "flat" : "tree";
@@ -645,7 +794,7 @@
       treeEl.classList.remove("root-drop");
       let data = null;
       try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch (err) {}
-      if (data && data.move) moveFile(data.move, "");
+      if (data && data.move) moveFiles(Array.isArray(data.move) ? data.move : [data.move], "", !!data.dir);
     });
     treeEl.addEventListener("dragend", () => {
       treeEl.classList.remove("root-drop");
@@ -707,6 +856,8 @@
 
     root.__destroy = () => {
       if (state.clickTimer) clearTimeout(state.clickTimer);
+      if (toolbarObserver) toolbarObserver.disconnect();
+      else window.removeEventListener("resize", updateToolbarCompact);
       window.removeEventListener("storage", onStorageLayout);
       for (const tab of state.tabs) if (tab.editor) tab.editor.destroy();
       state.tabs = [];

@@ -3,15 +3,27 @@
   "use strict";
   const esc = window.esc;
   const WRAP_KEY = "git-web.hunkWrap";
+  const COPY_LINES_KEY = "git-web.copyWithLines";
   const WRAP_EVENT = "git-web:hunk-wrap";
   const MODE_LABEL = { stage: "未暂存", unstage: "已暂存", readonly: "提交差异" };
 
   function wrapEnabled() {
     try { return localStorage.getItem(WRAP_KEY) !== "0"; } catch (e) { return true; }
   }
+  function copyLinesEnabled() {
+    try {
+      const hit = document.cookie.split("; ").find((x) => x.startsWith("gitweb_copy_lines="));
+      if (hit) return hit.endsWith("=1");
+    } catch (e) {}
+    try { return localStorage.getItem(COPY_LINES_KEY) === "1"; } catch (e) { return false; }
+  }
   function saveWrap(on) {
     try { localStorage.setItem(WRAP_KEY, on ? "1" : "0"); } catch (e) {}
     window.dispatchEvent(new CustomEvent(WRAP_EVENT, { detail: on }));
+  }
+  function saveCopyLines(on) {
+    try { localStorage.setItem(COPY_LINES_KEY, on ? "1" : "0"); } catch (e) {}
+    try { document.cookie = `gitweb_copy_lines=${on ? "1" : "0"}; path=/; max-age=31536000; SameSite=Lax`; } catch (e) {}
   }
 
   function changedRows(hunk) {
@@ -48,6 +60,7 @@
       dragging: false,
       dragBase: null,
       wrap: wrapEnabled(),
+      copyLines: copyLinesEnabled(),
     };
     const rowsIndex = new Map();
     let hunkActions = new Map();
@@ -58,6 +71,7 @@
     </div>`;
     const toolbar = host.querySelector("#hunks-toolbar");
     const scroll = host.querySelector("#hunks-scroll");
+    scroll.tabIndex = 0;
 
     const hunkKey = (gi, hi) => `${gi}:${hi}`;
 
@@ -84,6 +98,9 @@
         <span class="sp"></span>
         <label class="hunk-wrap-toggle" title="所有改动块共用这个设置">
           <input type="checkbox" id="hunks-wrap"${state.wrap ? " checked" : ""}> 自动换行
+        </label>
+        <label class="hunk-wrap-toggle" title="复制时带行号和 +/−；与编辑器共用设置">
+          <input type="checkbox" id="hunks-copy-lines"${state.copyLines ? " checked" : ""}> 复制含行号
         </label>`;
       const box = toolbar.querySelector("#hunks-wrap");
       if (box) {
@@ -91,6 +108,13 @@
           state.wrap = box.checked;
           applyWrap();
           saveWrap(state.wrap);
+        };
+      }
+      const copyBox = toolbar.querySelector("#hunks-copy-lines");
+      if (copyBox) {
+        copyBox.onchange = () => {
+          state.copyLines = copyBox.checked;
+          saveCopyLines(state.copyLines);
         };
       }
     }
@@ -200,7 +224,6 @@
       if (a < 0 || b < 0) return;
       const [lo, hi] = a <= b ? [a, b] : [b, a];
       for (let i = lo; i <= hi; i++) {
-        if (rows[i].getAttribute("data-type") === "equal") continue;
         const key = rows[i].getAttribute("data-row");
         if (key) state.selected.add(key);
       }
@@ -211,7 +234,6 @@
       if (!el || e.button !== 0) return;
       if (e.target.closest("button")) return;
       e.preventDefault();
-      if (el.getAttribute("data-type") === "equal") return;
       const key = el.getAttribute("data-row");
       const gi = Number(el.getAttribute("data-group"));
       const hi = Number(el.getAttribute("data-hunk"));
@@ -240,6 +262,7 @@
       }
       state.dragging = true;
       state.dragBase = new Set(state.selected);
+      try { scroll.focus({ preventScroll: true }); } catch (e) {}
       applySelection();
     }
 
@@ -283,6 +306,12 @@
       onRowDown(e);
     });
     scroll.addEventListener("mouseover", onRowOver);
+    scroll.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && state.selected.size) {
+        e.preventDefault();
+        copySelected();
+      }
+    });
     document.addEventListener("mouseup", endDrag);
 
     scroll.addEventListener("contextmenu", (e) => {
@@ -303,14 +332,30 @@
         const g = groups[info.group];
         const h = g && (g.hunks || [])[info.hunk];
         const r = h && (h.rows || [])[info.row];
-        if (r) lines.push((r.type === "del" ? "-" : r.type === "ins" ? "+" : " ") + r.text);
+        if (!r) continue;
+        const sign = r.type === "del" ? "-" : r.type === "ins" ? "+" : " ";
+        if (state.copyLines) {
+          const num = r.new != null ? r.new : (r.old != null ? r.old : "");
+          lines.push(`${sign} ${String(num).padStart(4, " ")} ${r.text}`);
+        } else {
+          lines.push(r.text);
+        }
       }
-      if (lines.length && navigator.clipboard) {
-        navigator.clipboard.writeText(lines.join("\n")).then(
-          () => window.GitWeb && window.GitWeb.toast("已复制选中行"),
-          () => window.GitWeb && window.GitWeb.toast("复制失败", "err"),
-        );
+      if (!lines.length) return;
+      const text = lines.join("\n");
+      if (window.GitCtx && window.GitCtx.copy) {
+        window.GitCtx.copy(text);
+        return;
       }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+      ta.remove();
+      if (window.GitWeb) window.GitWeb.toast("已复制选中行");
     }
 
     function clearSelection() {
@@ -325,9 +370,14 @@
       applyWrap();
     };
     const onStorage = (ev) => {
-      if (ev.key !== WRAP_KEY) return;
-      state.wrap = ev.newValue !== "0";
-      applyWrap();
+      if (ev.key === WRAP_KEY) {
+        state.wrap = ev.newValue !== "0";
+        applyWrap();
+      } else if (ev.key === COPY_LINES_KEY) {
+        state.copyLines = ev.newValue === "1";
+        const box = toolbar.querySelector("#hunks-copy-lines");
+        if (box) box.checked = state.copyLines;
+      }
     };
     window.addEventListener(WRAP_EVENT, onWrapEvent);
     window.addEventListener("storage", onStorage);

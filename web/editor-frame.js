@@ -321,6 +321,7 @@
       }),
       parent: host,
     });
+    window.GitEditorCore.installCopy(view, CM);
     view.dispatch({ effects: [setStageInfo.of(computeStageInfo())] });
     view.focus();
     markDirty();
@@ -349,6 +350,7 @@
       ...buildActionGutter(),
     ];
     view = new CM.EditorView({ state: CM.EditorState.create({ doc: indexText, extensions: ext }), parent: host });
+    window.GitEditorCore.installCopy(view, CM);
     updateStatusBar();
   }
 
@@ -606,13 +608,14 @@
     if (!v) { GitCtx.menu(e, [{ label: "全选", run: () => {} }]); return; }
     const ranges = v.state.selection.ranges.filter((r) => !r.empty);
     const selected = ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join("\n");
+    const copyText = window.GitEditorCore ? window.GitEditorCore.copySelection(v, CM) : selected;
     const replaceSelection = (text) => {
       const r = v.state.selection.main;
       v.dispatch({ changes: { from: r.from, to: r.to, insert: text }, selection: { anchor: r.from + text.length } });
       v.focus();
     };
     const items = [
-      { label: "复制", disabled: !selected, run: () => GitCtx.copy(selected) },
+      { label: "复制", disabled: !selected, run: () => GitCtx.copy(copyText) },
     ];
     if (!readonly) {
       items.push(
@@ -637,6 +640,8 @@
     save: () => saveNow(),
     setDiff: (v) => setDiffView(v),
   };
+
+  window.GitEditorCore.bindCopyControls(document, () => view, CM);
 
   // parent waits for this before sending init
   send("ready", { path: "" });

@@ -129,7 +129,7 @@
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
       row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span>
-        <span class="status-file-name">${esc(name)}<span class="status-file-dir">${esc(dir)}</span></span>
+        <span class="status-file-name"><span class="sname">${esc(name)}</span><span class="status-file-dir">${esc(dir)}</span></span>
         <button class="mini" title="${section === "staged" ? "取消暂存" : "暂存"}">${section === "staged" ? "−" : "＋"}</button>`;
       row.onclick = (e) => {
         if (e.target.closest("button")) return;
@@ -295,7 +295,6 @@
       const unstaged = items.filter((x) => x.section === "unstaged");
       const allPaths = [...new Set(items.map((x) => x.path))];
       const menu = [];
-      if (single) menu.push({ label: "查看改动块", run: () => renderHunks() });
       if (unstaged.length) {
         menu.push({
           label: unstaged.length > 1 ? `暂存选中的 ${unstaged.length} 个文件` : "暂存",
