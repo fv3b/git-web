@@ -17,7 +17,7 @@
       listW: window.GitSplit ? GitSplit.num(LS_W, 52) : 52,
       stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
       commitH: window.GitSplit ? GitSplit.num("git-web.statusCommitH", 76) : 76,
-      hunks: null, hunkToken: 0, generating: false,
+      hunks: null, hunkToken: 0, refreshToken: 0, generating: false,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -203,8 +203,10 @@
     }
 
     async function refresh() {
+      const token = ++state.refreshToken;
       try {
         const st = await get("/api/status", { repo });
+        if (token !== state.refreshToken) return;
         state.staged = st.staged || [];
         state.conflicts = st.conflicts || [];
         state.unstaged = (st.unstaged || []).concat(
@@ -221,6 +223,7 @@
         renderLists();
         await renderHunks();
       } catch (e) {
+        if (token !== state.refreshToken) return;
         $("status-diff").innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
       }
     }
@@ -377,10 +380,23 @@
     function localLog() {
       const rows = state.staged.slice().sort((a, b) => a.path.localeCompare(b.path));
       const labels = (f) => STATUS_LABELS[(f.status || "M").toUpperCase()] || "修改";
-      if (rows.length === 1) return `${labels(rows[0])} ${rows[0].path}`;
-      const kinds = new Set(rows.map((f) => labels(f)));
-      const title = kinds.size === 1 ? `${[...kinds][0]} ${rows.length} 个文件` : `更新 ${rows.length} 个文件`;
-      return title + "\n\n" + rows.slice(0, 3).map((f) => `- ${labels(f)} ${f.path}`).join("\n");
+      const moduleOf = (path) => path.includes("/") ? path.split("/")[0] : "根目录";
+      const groups = new Map();
+      for (const f of rows) {
+        const mod = moduleOf(f.path);
+        if (!groups.has(mod)) groups.set(mod, []);
+        groups.get(mod).push(f);
+      }
+      const modules = [...groups.keys()];
+      const project = (repo.split(/[\\/]/).filter(Boolean).pop() || repo);
+      const first = modules.length === 1
+        ? `${project} / ${modules[0]}：${[...new Set(groups.get(modules[0]).map(labels))].join("、")} ${rows.length} 个文件`
+        : `${project} / ${modules.slice(0, 2).join("、")}${modules.length > 2 ? "等模块" : ""}：更新 ${rows.length} 个文件`;
+      const lines = modules.slice(0, 3).map((mod) => {
+        const items = groups.get(mod);
+        return `- ${mod}：${[...new Set(items.map(labels))].join("、")} ${items.length} 个文件`;
+      });
+      return first + (lines.length ? "\n\n" + lines.join("\n") : "");
     }
 
     function fillMessage(value) {

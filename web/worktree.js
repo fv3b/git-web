@@ -5,19 +5,23 @@
   const esc = window.esc;
   const LS_HIDDEN = "git-web.showHidden";
   const LS_IGNORED = "git-web.showIgnored";
+  const LS_LAYOUT = "git-web.fileLayout";
 
   function readBool(key) { try { return localStorage.getItem(key) === "1"; } catch (e) { return false; } }
   function writeBool(key, value) { try { localStorage.setItem(key, value ? "1" : "0"); } catch (e) {} }
+  function readStr(key, fallback) { try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; } }
+  function writeStr(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
 
   function mount(root, repo, info, initialPath) {
     const state = {
       repo, info, files: [], tabs: [], active: null, filter: "",
       mode: "changed",
+      layout: readStr(LS_LAYOUT, "tree") === "flat" ? "flat" : "tree",
       showHidden: readBool(LS_HIDDEN),
       showIgnored: readBool(LS_IGNORED),
       ignoredTruncated: false,
       openDirs: new Set(), closedDirs: new Set(),
-      diffView: "all",
+      diffView: "all", clickTimer: null, pendingPath: null,
     };
     root.innerHTML = `
       <div class="worktree">
@@ -31,6 +35,9 @@
             <span class="mode-switch" id="file-mode">
               <button data-mode="changed" title="只看有改动的文件">改动</button><button data-mode="all" title="显示全部文件">全部</button>
             </span>
+            <select id="file-layout" title="文件列表展示方式：树状 / 平铺">
+              <option value="tree">树状</option><option value="flat">平铺</option>
+            </select>
             <span id="tree-count" class="tree-count"></span>
             <span class="sp"></span>
             <button class="icon-btn text-btn" id="tree-expand" title="全部展开">展开</button>
@@ -58,6 +65,7 @@
     const tabsEl = $("doc-tabs");
     const host = $("editor-host");
     const modeEl = $("file-mode");
+    const layoutEl = $("file-layout");
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
     const worktreeEl = root.querySelector(".worktree");
     if (window.GitSplit) {
@@ -73,6 +81,14 @@
 
     function modeButtons() {
       modeEl.querySelectorAll("[data-mode]").forEach((b) => b.classList.toggle("on", b.getAttribute("data-mode") === state.mode));
+    }
+
+    function layoutUi() {
+      layoutEl.value = state.layout;
+      const flat = state.layout === "flat";
+      $("tree-expand").hidden = flat;
+      $("tree-collapse").hidden = flat;
+      layoutEl.title = flat ? "当前：平铺；切回树状" : "当前：树状；切到平铺";
     }
 
     function statusBadge(s) {
@@ -118,6 +134,54 @@
       return defaultOpen(dirPath);
     }
 
+    function fileRow(f, flat) {
+      const row = document.createElement("div");
+      row.className = "tree-row file-row" + (state.active === f.path ? " active" : "");
+      row.dataset.path = f.path;
+      row.title = f.path;
+      row.draggable = state.layout === "tree";
+      const name = f.path.split("/").pop();
+      const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
+      row.innerHTML = flat
+        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`
+        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`;
+      row.onclick = (e) => {
+        if (state.pendingPath === f.path && state.clickTimer) {
+          clearTimeout(state.clickTimer);
+          state.clickTimer = null;
+          state.pendingPath = null;
+          const current = [...$("file-tree").querySelectorAll(".file-row")].find((x) => x.dataset.path === f.path);
+          if (current) startRename(f.path, current);
+          return;
+        }
+        if (state.clickTimer) clearTimeout(state.clickTimer);
+        const forceTab = e.ctrlKey || e.metaKey;
+        state.pendingPath = f.path;
+        state.clickTimer = setTimeout(() => {
+          state.clickTimer = null;
+          state.pendingPath = null;
+          openFile(f.path, forceTab);
+        }, 320);
+      };
+      row.oncontextmenu = (e) => { e.preventDefault(); fileMenu(e, f); };
+      if (state.layout === "tree") {
+        row.addEventListener("dragstart", (e) => {
+          if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
+          e.dataTransfer.setData("text/plain", JSON.stringify({ move: f.path }));
+          e.dataTransfer.effectAllowed = "move";
+        });
+      }
+      return row;
+    }
+
+    function renderFlat(files) {
+      const wrap = document.createElement("div");
+      for (const f of files.slice().sort((a, b) => a.path.localeCompare(b.path))) {
+        wrap.appendChild(fileRow(f, true));
+      }
+      return wrap;
+    }
+
     function renderTree() {
       const tree = $("file-tree");
       const files = visibleFiles();
@@ -136,13 +200,23 @@
         tree.innerHTML = `<div class="hint pad">${esc(msg)}</div>`;
         return;
       }
-      tree.replaceChildren(renderNode(buildTree(files), "", 0));
+      if (state.layout === "flat") tree.replaceChildren(renderFlat(files));
+      else tree.replaceChildren(renderNode(buildTree(files), "", 0));
       if (state.mode === "all" && state.ignoredTruncated) {
         const note = document.createElement("div");
         note.className = "tree-note";
         note.textContent = `忽略文件太多，只显示前 2000 个`;
         tree.appendChild(note);
       }
+      syncActiveRow();
+    }
+
+    function syncActiveRow() {
+      const rows = [...$("file-tree").querySelectorAll(".file-row")];
+      for (const row of rows) row.classList.toggle("active", row.dataset.path === state.active);
+      if (!state.active) return;
+      const active = rows.find((x) => x.dataset.path === state.active);
+      if (active) active.scrollIntoView({ block: "nearest" });
     }
 
     function revealPath(path) {
@@ -179,6 +253,22 @@
           head.querySelector(".twisty").textContent = now ? "▸" : "▾";
           body.classList.toggle("closed", now);
         };
+        head.ondragover = (e) => {
+          if (!e.dataTransfer.types.includes("text/plain")) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "move";
+          head.classList.add("drop-target");
+        };
+        head.ondragleave = () => head.classList.remove("drop-target");
+        head.ondrop = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          head.classList.remove("drop-target");
+          let data = null;
+          try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch (err) {}
+          if (data && data.move) moveFile(data.move, dirPath);
+        };
         head.oncontextmenu = (e) => {
           e.preventDefault();
           const now = isOpen(dirPath);
@@ -204,14 +294,8 @@
         wrap.appendChild(dir);
       }
       for (const f of node.files.sort((a, b) => a.path.localeCompare(b.path))) {
-        const row = document.createElement("div");
-        row.className = "tree-row file-row";
+        const row = fileRow(f, false);
         row.style.paddingLeft = `${8 + depth * 14}px`;
-        row.title = f.path;
-        const name = f.path.split("/").pop();
-        row.innerHTML = `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`;
-        row.onclick = (e) => openFile(f.path, e.ctrlKey || e.metaKey);
-        row.oncontextmenu = (e) => { e.preventDefault(); fileMenu(e, f); };
         wrap.appendChild(row);
       }
       return wrap;
@@ -227,6 +311,7 @@
       state.ignoredTruncated = !!data.ignored_truncated;
       renderTree();
       modeButtons();
+      layoutUi();
     }
 
     function renderTabs() {
@@ -281,6 +366,8 @@
       renderTabs();
       const tab = state.tabs.find((t) => t.path === path);
       if (tab && tab.editor) tab.editor.setDiffView(state.diffView);
+      if (path && state.layout === "tree") revealPath(path);
+      syncActiveRow();
     }
 
     function createTab(path, index) {
@@ -337,7 +424,7 @@
       if (state.active === path) {
         state.active = state.tabs.length ? state.tabs[Math.max(0, i - 1)].path : null;
         if (state.active) { activate(state.active); revealPath(state.active); }
-        else { host.innerHTML = `<div class="hint pad">选择左侧文件开始编辑</div>`; renderTabs(); window.GitWeb.setDirty(false); }
+        else { host.innerHTML = `<div class="hint pad">选择左侧文件开始编辑</div>`; renderTabs(); syncActiveRow(); window.GitWeb.setDirty(false); }
       } else renderTabs();
     }
 
@@ -423,6 +510,68 @@
         window.GitWeb.toast("打开文件夹失败：" + err.message, "err"));
     }
 
+    async function movePath(oldPath, newPath, message) {
+      const tab = state.tabs.find((t) => t.path === oldPath);
+      const wasActive = state.active === oldPath;
+      if (tab && tab.dirty && !(await window.GitWeb.confirm("移动文件", `${oldPath} 有未保存的修改，继续移动会关闭该标签。`, { okLabel: "移动", danger: true }))) return false;
+      try {
+        await post("/api/file-rename", { repo, old: oldPath, new: newPath });
+        if (tab) {
+          tab.dirty = false;
+          await closeTab(oldPath);
+        }
+        await refreshTree();
+        if (tab && wasActive) await openFile(newPath);
+        window.GitWeb.refreshRepo().catch(() => {});
+        window.GitWeb.toast(message || "已更新");
+        return true;
+      } catch (e) {
+        window.GitWeb.toast("移动失败：" + e.message, "err");
+        return false;
+      }
+    }
+
+    function moveFile(path, dir) {
+      const base = path.split("/").pop();
+      const target = (dir ? dir + "/" : "") + base;
+      if (target === path) return;
+      movePath(path, target, `已移动到 ${dir || "仓库根"}`);
+    }
+
+    async function startRename(path, row) {
+      const label = row.querySelector(".fname");
+      if (!label) return;
+      const current = path.split("/").pop();
+      const input = document.createElement("input");
+      input.className = "tree-rename";
+      input.value = current;
+      label.replaceWith(input);
+      input.focus();
+      input.select();
+      let done = false;
+      const finish = async (commit) => {
+        if (done) return;
+        done = true;
+        const next = input.value.trim();
+        if (!commit || !next || next === current) { input.replaceWith(label); return; }
+        if (/[\\/]/.test(next)) {
+          window.GitWeb.toast("只改文件名，不能包含路径", "err");
+          input.replaceWith(label);
+          return;
+        }
+        const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
+        const ok = await movePath(path, dir + next, "已重命名");
+        if (!ok) input.replaceWith(label);
+      };
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+      };
+      input.onblur = () => finish(true);
+      input.onclick = (e) => e.stopPropagation();
+      input.ondblclick = (e) => e.stopPropagation();
+    }
+
     function fileMenu(e, f) {
       menuAt(e, [
         { label: "打开", run: () => openFile(f.path) },
@@ -466,6 +615,42 @@
       const tab = state.tabs.find((t) => t.path === state.active);
       if (tab && tab.editor) tab.editor.save();
     };
+    layoutEl.onchange = () => {
+      state.layout = layoutEl.value === "flat" ? "flat" : "tree";
+      writeStr(LS_LAYOUT, state.layout);
+      layoutUi();
+      renderTree();
+    };
+    const onStorageLayout = (e) => {
+      if (e.key !== LS_LAYOUT) return;
+      state.layout = e.newValue === "flat" ? "flat" : "tree";
+      layoutUi();
+      renderTree();
+    };
+    window.addEventListener("storage", onStorageLayout);
+    const treeEl = $("file-tree");
+    treeEl.addEventListener("dragover", (e) => {
+      if (state.layout !== "tree" || e.target !== treeEl) return;
+      if (!e.dataTransfer.types.includes("text/plain")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      treeEl.classList.add("root-drop");
+    });
+    treeEl.addEventListener("dragleave", (e) => {
+      if (e.target === treeEl) treeEl.classList.remove("root-drop");
+    });
+    treeEl.addEventListener("drop", (e) => {
+      if (e.target !== treeEl) return;
+      e.preventDefault();
+      treeEl.classList.remove("root-drop");
+      let data = null;
+      try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch (err) {}
+      if (data && data.move) moveFile(data.move, "");
+    });
+    treeEl.addEventListener("dragend", () => {
+      treeEl.classList.remove("root-drop");
+      treeEl.querySelectorAll(".drop-target").forEach((x) => x.classList.remove("drop-target"));
+    });
     modeEl.addEventListener("click", (e) => {
       const b = e.target.closest("[data-mode]");
       if (!b) return;
@@ -521,6 +706,8 @@
     root.__open = (path) => { if (path) openFile(path); };
 
     root.__destroy = () => {
+      if (state.clickTimer) clearTimeout(state.clickTimer);
+      window.removeEventListener("storage", onStorageLayout);
       for (const tab of state.tabs) if (tab.editor) tab.editor.destroy();
       state.tabs = [];
     };

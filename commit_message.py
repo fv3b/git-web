@@ -40,11 +40,14 @@ def build_prompt(repo: Path) -> str:
     if not stat.strip() and not diff.strip():
         raise ApiError(400, "nothing_staged", "先暂存文件再生成提交日志")
     return (
+        f"项目/仓库：{repo.name}\n"
         "根据下面已暂存的 Git 改动，写一条中文提交说明。要求：\n"
-        "- 只输出提交说明本身，不要解释、不要代码围栏、不要“白话”段。\n"
-        "- 第一行不超过 50 个汉字，概括这次改动。\n"
-        "- 如果涉及多个文件或要点，第一行后空一行，最多列 3 条短要点，每条不超过 40 字。\n"
+        "- 先按模块/目录归类（例如 文件管理、历史图、many 示例、README 文档），不要逐文件罗列。\n"
+        "- 第一行格式：`<项目名> / <模块>：<一句话行为变化>`；涉及多个模块时写最主要的 1~2 个模块。\n"
+        "- 第一行不超过 50 个汉字。\n"
+        "- 正文最多 3 条，每条以模块名开头，写该模块整体改了什么；同一模块的多个文件合并成一条。\n"
         "- 不要写“本次提交”“更新代码”这种空话；优先写用户能感知的行为变化。\n"
+        "- 只输出提交说明本身，不要解释、不要代码围栏、不要“白话”段。\n"
         "- 总长度尽量不超过 6 行。\n\n"
         "已暂存文件：\n" + stat.strip() + "\n\n"
         "改动摘要：\n" + diff.strip()
@@ -105,30 +108,36 @@ def _generate_text(prompt: str) -> str:
         "prompt": prompt,
         "model": {"providerID": MODEL_PROVIDER, "id": MODEL_ID},
     }, ensure_ascii=False)
-    try:
-        proc = subprocess.run(
-            [exe, "api", "POST", "/api/experimental/generate/text", "-d", body],
-            cwd=str(Path.home()),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            shell=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise CommitMessageError("Agent 生成超时，请重试") from exc
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise CommitMessageError("Agent 生成失败：" + (detail[-300:] or f"退出码 {proc.returncode}"))
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        raise CommitMessageError("Agent 返回格式无法解析") from exc
-    text = ((data.get("data") or {}).get("text") or "").strip()
-    if not text:
-        raise CommitMessageError("Agent 没有返回可用的提交日志")
-    return text
+    last_error = "Agent 生成失败"
+    for _attempt in range(2):
+        try:
+            proc = subprocess.run(
+                [exe, "api", "POST", "/api/experimental/generate/text", "-d", body],
+                cwd=str(Path.home()),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                shell=False,
+            )
+        except subprocess.TimeoutExpired:
+            last_error = "Agent 生成超时，请重试"
+            continue
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            last_error = "Agent 生成失败：" + (detail[-300:] or f"退出码 {proc.returncode}")
+            continue
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            last_error = "Agent 返回格式无法解析"
+            continue
+        text = ((data.get("data") or {}).get("text") or "").strip()
+        if text:
+            return text
+        last_error = "Agent 没有返回可用的提交日志"
+    raise CommitMessageError(last_error)
 
 
 def generate(repo: Path) -> dict:

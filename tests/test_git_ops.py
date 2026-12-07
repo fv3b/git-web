@@ -67,19 +67,43 @@ class GitOpsTests(unittest.TestCase):
             (repo / "a.txt").write_text("one\nhello brave world\nthree\n", encoding="utf-8")
             data = git_ops.file_hunks(repo, "a.txt", "unstaged")
             rows = [r for h in data["hunks"] for r in h["rows"] if r["type"] != "equal"]
-            self.assertTrue(any(r.get("segments") and any(s["changed"] for s in r["segments"]) for r in rows))
+            changed = [s["text"] for r in rows for s in (r.get("segments") or []) if s["changed"]]
+            self.assertIn("brave ", changed)
+            self.assertNotIn("hello ", changed)
 
-    def test_git_edit_lines_stages_and_discards_only_selected_line(self):
+    def test_git_edit_lines_stages_insertion_only(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
             (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
             staged = git_ops.git_edit_lines(repo, "a.txt", "stage", [], [2])
             self.assertTrue(staged["index_sha"])
+            self.assertEqual(git(repo, "show", ":a.txt"), "one\ntwo\nTWO\nthree\n")
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\nTWO\nthree\n")
+            cached = git(repo, "diff", "--cached", "--numstat")
+            self.assertEqual(cached, "1\t0\ta.txt\n")
+
+    def test_git_edit_lines_stages_deletion_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            git_ops.git_edit_lines(repo, "a.txt", "stage", [2], [])
+            self.assertEqual(git(repo, "show", ":a.txt"), "one\nthree\n")
+            cached = git(repo, "diff", "--cached", "--numstat")
+            self.assertEqual(cached, "0\t1\ta.txt\n")
+
+    def test_git_edit_lines_stages_both_lines_as_replacement(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            git_ops.git_edit_lines(repo, "a.txt", "stage", [2], [2])
             self.assertEqual(git(repo, "show", ":a.txt"), "one\nTWO\nthree\n")
-            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\nTWO\nthree\n")
-            (repo / "a.txt").write_text("one\nTHREE\nthree\n", encoding="utf-8")
-            git_ops.git_edit_lines(repo, "a.txt", "discard", [], [2])
-            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\nTWO\nthree\n")
+
+    def test_git_edit_lines_discards_selected_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            git_ops.git_edit_lines(repo, "a.txt", "discard", [2], [])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\ntwo\nthree\n")
 
     def test_commit_hunks_uses_parent_with_actual_diff(self):
         with tempfile.TemporaryDirectory() as td:
@@ -106,6 +130,16 @@ class GitOpsTests(unittest.TestCase):
             git(repo, "add", "a.txt")
             git_ops.git_edit_lines(repo, "a.txt", "unstage", [], [2])
             self.assertEqual(git(repo, "show", ":a.txt"), "one\ntwo\nthree\n")
+
+    def test_git_edit_lines_does_not_rewrite_whole_crlf_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_bytes(b"one\r\ntwo\r\nthree\r\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "crlf")
+            (repo / "a.txt").write_bytes(b"one\r\nTWO\r\nthree\r\n")
+            git_ops.git_edit_lines(repo, "a.txt", "stage", [2], [2])
+            self.assertEqual(git(repo, "diff", "--cached", "--numstat"), "1\t1\ta.txt\n")
 
     def test_git_edit_lines_preserves_crlf_on_discard(self):
         with tempfile.TemporaryDirectory() as td:

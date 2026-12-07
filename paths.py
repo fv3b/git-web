@@ -48,6 +48,33 @@ def run_git_text(
     return proc.stdout
 
 
+def run_git_bytes(
+    repo: Path,
+    args: list[str],
+    *,
+    input_bytes: bytes | None = None,
+    timeout: int = 30,
+) -> bytes:
+    """Run git with raw stdin/stdout; avoids Windows text-mode CRLF translation."""
+    env = os.environ.copy()
+    env.update(GIT_ENV)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            input=input_bytes,
+            capture_output=True,
+            timeout=timeout,
+            env=env,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ApiError(504, "git_timeout", f"git 超时（{timeout}s）：{' '.join(args)}") from exc
+    if proc.returncode != 0:
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ApiError(400, "git_failed", detail or "git 命令失败")
+    return proc.stdout
+
+
 def resolve_repo(raw: str | None) -> Path:
     if not raw or not str(raw).strip():
         raise ApiError(400, "repo_required", "缺少 repo 参数")

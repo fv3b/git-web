@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from paths import ApiError, resolve_file, run_git_text
+from paths import ApiError, resolve_file, run_git_bytes, run_git_text
 
 BINARY_PROBE = 8000
 MAX_TEXT_BYTES = 4 * 1024 * 1024
@@ -442,9 +442,27 @@ def rebuild_pick(base_lines: list, other_lines: list, from_line: int, to_line: i
 
 
 def _write_index(repo: Path, rel: str, new_text: str) -> str:
-    obj = run_git_text(
-        repo, ["hash-object", "-w", f"--path={rel}", "--stdin"], input_text=new_text
-    ).strip()
+    # Preserve the line ending of the existing index blob.  Normalizing to LF
+    # here would mark every line of a CRLF file as changed in SourceTree.
+    eol = "\n"
+    try:
+        raw = run_git_bytes(repo, ["show", f":{rel}"])
+        if b"\r\n" in raw:
+            eol = "\r\n"
+    except ApiError:
+        path = resolve_file(repo, rel, must_exist=False)
+        try:
+            if path.exists() and path.is_file() and b"\r\n" in path.read_bytes():
+                eol = "\r\n"
+        except OSError:
+            pass
+    text = new_text.replace("\r\n", "\n").replace("\r", "\n")
+    payload = text.replace("\n", eol) if eol != "\n" else text
+    obj = run_git_bytes(
+        repo,
+        ["hash-object", "-w", f"--path={rel}", "--stdin"],
+        input_bytes=payload.encode("utf-8"),
+    ).decode("utf-8", errors="replace").strip()
     mode = git_index_mode(repo, rel)
     run_git_text(repo, ["update-index", "--add", "--cacheinfo", f"{mode},{obj},{rel}"])
     return obj
@@ -969,24 +987,35 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
 # ---------- hunk / line editing for the compact diff panel ----------
 
 def _inline_segments(old_text: str, new_text: str) -> tuple[list[dict], list[dict]]:
-    """Common prefix/suffix highlight for one paired delete/add line."""
-    s = 0
-    m = min(len(old_text), len(new_text))
-    while s < m and old_text[s] == new_text[s]:
-        s += 1
-    eo, en = len(old_text), len(new_text)
-    while eo > s and en > s and old_text[eo - 1] == new_text[en - 1]:
-        eo -= 1
-        en -= 1
+    """Character-level highlights for one paired delete/add line.
 
-    def parts(text: str, a: int, b: int) -> list[dict]:
-        out = []
-        for value, changed in ((text[:a], False), (text[a:b], True), (text[b:], False)):
-            if value:
-                out.append({"text": value, "changed": changed})
-        return out
+    Uses the same idea as the file-management merge view: LCS alignment over
+    characters, then mark only the non-equal spans.
+    """
+    if len(old_text) * len(new_text) > 200_000:
+        return [{"text": old_text, "changed": True}], [{"text": new_text, "changed": True}]
+    sm = difflib.SequenceMatcher(a=old_text, b=new_text, autojunk=False)
+    old_parts: list[dict] = []
+    new_parts: list[dict] = []
 
-    return parts(old_text, s, eo), parts(new_text, s, en)
+    def add(parts: list[dict], text: str, changed: bool) -> None:
+        if not text:
+            return
+        if parts and parts[-1]["changed"] == changed:
+            parts[-1]["text"] += text
+        else:
+            parts.append({"text": text, "changed": changed})
+
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            add(old_parts, old_text[i1:i2], False)
+            add(new_parts, new_text[j1:j2], False)
+            continue
+        if tag in ("replace", "delete"):
+            add(old_parts, old_text[i1:i2], True)
+        if tag in ("replace", "insert"):
+            add(new_parts, new_text[j1:j2], True)
+    return old_parts, new_parts
 
 
 def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
@@ -1128,9 +1157,17 @@ def _selected_change_lines(base: list[str], other: list[str],
                 for off in range(i2 - i1):
                     old_hit = (i1 + off + 1) in old_lines
                     new_hit = (j1 + off + 1) in new_lines
-                    if new_hit:
+                    if old_hit and new_hit:
                         out.append(other[j1 + off])
-                    elif not old_hit:
+                    elif old_hit:
+                        pass  # stage the deletion only
+                    elif new_hit:
+                        # Stage the insertion only: keep the old line and add
+                        # the new one, so Git sees an addition rather than a
+                        # replacement.
+                        out.append(base[i1 + off])
+                        out.append(other[j1 + off])
+                    else:
                         out.append(base[i1 + off])
                 continue
             if tag in ("replace", "delete"):
