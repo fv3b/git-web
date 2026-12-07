@@ -68,7 +68,7 @@
     const filePaneEl = root.querySelector(".file-pane");
     const treeToolbarEl = root.querySelector(".tree-toolbar");
     const updateToolbarCompact = () => {
-      treeToolbarEl.classList.toggle("compact", filePaneEl.clientWidth < 270);
+      treeToolbarEl.classList.toggle("compact", filePaneEl.clientWidth < 245);
     };
     let toolbarObserver = null;
     if (window.ResizeObserver) {
