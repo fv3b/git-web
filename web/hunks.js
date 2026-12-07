@@ -45,7 +45,7 @@
     if (Array.isArray(row.segments)) {
       const cls = row.type === "del" ? "frag-del" : "frag-add";
       return row.segments.map((s) =>
-        `<span${s.changed ? ` class="${cls}"` : ""}>${esc(s.text)}</span>`
+        `<span${s.changed ? ` class="${cls}${s.whole ? " whole" : ""}"` : ""}>${esc(s.text)}</span>`
       ).join("");
     }
     return esc(row.text);

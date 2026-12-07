@@ -1294,8 +1294,8 @@ def _align_replace_lines(old_lines: list[str], new_lines: list[str]) -> list[tup
     return pairs
 
 
-def _full_segments(text: str) -> list[dict]:
-    return [{"text": text, "changed": True}] if text else []
+def _full_segments(text: str, whole: bool = False) -> list[dict]:
+    return [{"text": text, "changed": True, "whole": whole}] if text else []
 
 
 def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
@@ -1317,7 +1317,8 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
             oi = nj = 0
             for pi, pj in pairs:
                 while oi < pi:
-                    rows.append({"type": "del", "old": i1 + oi + 1, "new": None, "text": old_block[oi]})
+                    rows.append({"type": "del", "old": i1 + oi + 1, "new": None,
+                                 "text": old_block[oi], "segments": _full_segments(old_block[oi], True)})
                     oi += 1
                 while nj < pj:
                     rows.append({"type": "ins", "old": None, "new": j1 + nj + 1,
@@ -1331,7 +1332,8 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
                 oi = pi + 1
                 nj = pj + 1
             while oi < len(old_block):
-                rows.append({"type": "del", "old": i1 + oi + 1, "new": None, "text": old_block[oi]})
+                rows.append({"type": "del", "old": i1 + oi + 1, "new": None,
+                             "text": old_block[oi], "segments": _full_segments(old_block[oi], True)})
                 oi += 1
             while nj < len(new_block):
                 rows.append({"type": "ins", "old": None, "new": j1 + nj + 1,
@@ -1339,7 +1341,8 @@ def diff_hunks(old_text: str, new_text: str, context: int = 3) -> list[dict]:
                 nj += 1
         else:
             for k in range(i2 - i1):
-                rows.append({"type": "del", "old": i1 + k + 1, "new": None, "text": old[i1 + k]})
+                rows.append({"type": "del", "old": i1 + k + 1, "new": None,
+                             "text": old[i1 + k], "segments": _full_segments(old[i1 + k], True)})
             for k in range(j2 - j1):
                 rows.append({"type": "ins", "old": None, "new": j1 + k + 1,
                              "text": new[j1 + k], "segments": _full_segments(new[j1 + k])})

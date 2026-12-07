@@ -322,6 +322,21 @@ class GitOpsTests(unittest.TestCase):
                 self.assertTrue(all(s["changed"] for s in row["segments"]))
                 self.assertEqual("".join(s["text"] for s in row["segments"]), row["text"])
 
+    def test_file_hunks_marks_pure_deleted_lines_as_changed(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "three")
+            (repo / "a.txt").write_text("one\n", encoding="utf-8")
+            hunks = git_ops.file_hunks(repo, "a.txt", "unstaged")["hunks"]
+            del_rows = [r for h in hunks for r in h["rows"] if r["type"] == "del"]
+            self.assertEqual(len(del_rows), 2)
+            for row in del_rows:
+                self.assertTrue(row.get("segments"))
+                self.assertTrue(all(s["changed"] and s.get("whole") for s in row["segments"]))
+                self.assertEqual("".join(s["text"] for s in row["segments"]), row["text"])
+
     def test_inline_segments_keep_words_and_cjk_tokens_intact(self):
         old = "- 联网搜索一律走已配置的 MCP 搜索工具，按 serper → tavily 顺延"
         new = "- 搜索先读 DeepSeek 正文；缺细节用 deepseek_read"
