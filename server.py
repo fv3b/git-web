@@ -124,6 +124,28 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/branches" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.branches(repo)}
+    if path == "/api/stashes" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stash_list(repo)}
+    if path == "/api/stash" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stash_detail(repo, (query.get("ref") or [""])[0])}
+    if path == "/api/stash-diff" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stash_diff(
+            repo, (query.get("ref") or [""])[0], (query.get("path") or [""])[0],
+        )}
+    if path == "/api/stash" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stash_push(
+            repo, data.get("message"), bool(data.get("include_untracked")),
+        )}
+    if path == "/api/stash-apply" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stash_apply(repo, data.get("ref"), bool(data.get("pop")))}
+    if path == "/api/stash-drop" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.stash_drop(repo, data.get("ref"))}
     if path == "/api/checkout" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.checkout(repo, data.get("branch"))}

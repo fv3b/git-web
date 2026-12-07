@@ -29,11 +29,12 @@
           </div>
           <div class="tree-toolbar">
             <span class="mode-switch" id="file-mode">
-              <button data-mode="changed">改动文件</button><button data-mode="all">全部文件</button>
+              <button data-mode="changed" title="只看有改动的文件">改动</button><button data-mode="all" title="显示全部文件">全部</button>
             </span>
+            <span id="tree-count" class="tree-count"></span>
             <span class="sp"></span>
-            <button class="icon-btn" id="tree-expand" title="全部展开">⊞</button>
-            <button class="icon-btn" id="tree-collapse" title="全部折叠">⊟</button>
+            <button class="icon-btn text-btn" id="tree-expand" title="全部展开">展开</button>
+            <button class="icon-btn text-btn" id="tree-collapse" title="全部折叠">折叠</button>
             <button class="icon-btn" id="tree-filter-menu" title="显示选项">⋯</button>
           </div>
           <div id="file-tree" class="file-tree"></div>
@@ -109,6 +110,12 @@
       const tree = $("file-tree");
       const files = visibleFiles();
       state.visibleTotal = files.length;
+      const countEl = $("tree-count");
+      if (countEl) {
+        const changed = state.files.filter((f) => f.status && f.status !== "I").length;
+        if (changed) countEl.textContent = `${changed} 个改动`;
+        else countEl.textContent = state.mode === "all" && state.files.length ? `${state.files.length} 个文件` : "";
+      }
       if (!files.length) {
         let msg;
         if (state.filter) msg = "没有匹配文件";
@@ -160,6 +167,26 @@
           head.querySelector(".twisty").textContent = now ? "▸" : "▾";
           body.classList.toggle("closed", now);
         };
+        head.oncontextmenu = (e) => {
+          e.preventDefault();
+          const now = isOpen(dirPath);
+          const toggle = () => {
+            if (isOpen(dirPath)) { state.closedDirs.add(dirPath); state.openDirs.delete(dirPath); }
+            else { state.openDirs.add(dirPath); state.closedDirs.delete(dirPath); }
+            renderTree();
+          };
+          menuAt(e, [
+            { label: now ? "折叠目录" : "展开目录", run: toggle },
+            { label: "在此新建文件…", run: () => {
+              const name = prompt("新文件路径（相对仓库根）：", dirPath + "/");
+              if (!name) return;
+              post("/api/file-create", { repo, path: name, text: "" }).then(() => afterFileOp().then(() => openFile(name))).catch((err) => window.GitWeb.toast(err.message, "err"));
+            } },
+            { label: "查看目录历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: dirPath }) },
+            null,
+            { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(dirPath) },
+          ]);
+        };
         dir.append(head, body);
         wrap.appendChild(dir);
       }
@@ -169,7 +196,7 @@
         row.style.paddingLeft = `${8 + depth * 14}px`;
         row.title = f.path;
         const name = f.path.split("/").pop();
-        row.innerHTML = `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">bin</span>' : ""}`;
+        row.innerHTML = `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`;
         row.onclick = (e) => openFile(f.path, e.ctrlKey || e.metaKey);
         row.oncontextmenu = (e) => { e.preventDefault(); fileMenu(e, f); };
         wrap.appendChild(row);
@@ -213,6 +240,17 @@
         });
         el.addEventListener("mousedown", (e) => {
           if (e.button === 1) e.preventDefault();
+        });
+        el.addEventListener("contextmenu", (e) => {
+          e.preventDefault();
+          if (!window.GitCtx) return;
+          GitCtx.menu(e, [
+            { label: "关闭", run: () => closeTab(tab.path) },
+            { label: "关闭其他", run: () => closeOthers(tab.path) },
+            { label: "关闭全部", run: () => closeAll() },
+            null,
+            { label: "复制路径", run: () => GitCtx.copy(tab.path) },
+          ]);
         });
         tabsEl.appendChild(el);
         if (tab.path === state.active && tabsEl.clientWidth) {
@@ -290,6 +328,15 @@
       } else renderTabs();
     }
 
+    function closeOthers(path) {
+      for (const tab of state.tabs.slice()) if (tab.path !== path) closeTab(tab.path);
+      const keep = state.tabs.find((t) => t.path === path);
+      if (keep) activate(path);
+    }
+    function closeAll() {
+      for (const tab of state.tabs.slice()) closeTab(tab.path);
+    }
+
     function menuAt(e, items) {
       const old = document.querySelector(".ctx-menu");
       if (old) old.remove();
@@ -361,11 +408,12 @@
     function fileMenu(e, f) {
       menuAt(e, [
         { label: "打开", run: () => openFile(f.path) },
-        { label: "查看历史", run: () => window.GitWeb.navigate({ view: "history", path: f.path }) },
+        { label: "查看历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: f.path }) },
         null,
         { label: "暂存整个文件", run: () => post("/api/stage", { repo, paths: [f.path], mode: "stage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },
         { label: "取消暂存", run: () => post("/api/stage", { repo, paths: [f.path], mode: "unstage" }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err")) },
         null,
+        { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
         { label: "重命名…", run: () => {
           const n = prompt("新路径（相对仓库根）：", f.path);
           if (!n || n === f.path) return;
@@ -451,6 +499,7 @@
       await refreshTree();
       for (const tab of state.tabs) if (tab.editor) tab.editor.refresh();
     };
+    root.__open = (path) => { if (path) openFile(path); };
 
     root.__destroy = () => {
       for (const tab of state.tabs) if (tab.editor) tab.editor.destroy();

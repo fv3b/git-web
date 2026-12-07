@@ -36,6 +36,18 @@
       parent: host,
     });
   }
+  host.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!window.GitCtx) return;
+    const v = view;
+    if (!v) { GitCtx.menu(e, [{ label: "全选", run: () => {} }]); return; }
+    const ranges = v.state.selection.ranges.filter((r) => !r.empty);
+    const selected = ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join("\n");
+    GitCtx.menu(e, [
+      { label: "复制", disabled: !selected, run: () => GitCtx.copy(selected) },
+      { label: "全选", run: () => { v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } }); v.focus(); } },
+    ]);
+  });
   window.addEventListener("message", (ev) => {
     const msg = ev.data || {};
     if (msg.source !== "git-web-parent") return;

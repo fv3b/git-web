@@ -371,7 +371,7 @@
     if (sd) {
       if (readonly && !stagedPreview) {
         sd.style.display = "";
-        sd.textContent = "只读 diff · ＋ 暂存这一处";
+        sd.textContent = "只读差异 · ＋ 暂存这一处";
       } else {
         sd.style.display = stagedPreview ? "" : "none";
         sd.textContent = stagedPreview ? "暂存差异（暂存区 ↔ HEAD）" : "";
@@ -607,6 +607,37 @@
       if (statTimer) clearInterval(statTimer);
       if (view) { view.destroy(); view = null; }
     }
+  });
+
+  // context menu inside the editor (avoid the browser-native menu)
+  host.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (!window.GitCtx) return;
+    const v = view;
+    if (!v) { GitCtx.menu(e, [{ label: "全选", run: () => {} }]); return; }
+    const ranges = v.state.selection.ranges.filter((r) => !r.empty);
+    const selected = ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join("\n");
+    const replaceSelection = (text) => {
+      const r = v.state.selection.main;
+      v.dispatch({ changes: { from: r.from, to: r.to, insert: text }, selection: { anchor: r.from + text.length } });
+      v.focus();
+    };
+    const items = [
+      { label: "复制", disabled: !selected, run: () => GitCtx.copy(selected) },
+    ];
+    if (!readonly) {
+      items.push(
+        { label: "剪切", disabled: !selected, run: () => { GitCtx.copy(selected); replaceSelection(""); } },
+        { label: "粘贴", run: async () => {
+          try { replaceSelection(await navigator.clipboard.readText()); } catch (err) {}
+        } },
+      );
+    }
+    items.push(
+      { label: "全选", run: () => { v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } }); v.focus(); } },
+    );
+    if (!readonly) items.push(null, { label: "保存", run: () => saveNow() });
+    GitCtx.menu(e, items);
   });
 
   // small debug/QA hook (same-origin iframe only)

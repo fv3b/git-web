@@ -1,0 +1,138 @@
+/* Shared in-page context menu. Suppresses the browser menu unless a control
+   explicitly handles the event and calls GitCtx.menu(). */
+(function () {
+  "use strict";
+  let active = null;
+  let styleReady = false;
+
+  function ensureStyle() {
+    if (styleReady || document.getElementById("git-ctx-style")) { styleReady = true; return; }
+    const s = document.createElement("style");
+    s.id = "git-ctx-style";
+    s.textContent = `
+      .git-ctx { position: fixed; z-index: 500; min-width: 190px; max-width: 360px; max-height: calc(100vh - 8px); overflow: auto; background: #fff;
+        border: 1px solid #d4d4d4; box-shadow: 0 6px 22px rgba(0,0,0,.18); padding: 3px; border-radius: 5px;
+        font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; color: #333; }
+      .git-ctx button { display: block; width: 100%; text-align: left; border: 0; background: transparent;
+        padding: 5px 10px; color: #333; border-radius: 3px; font: inherit; cursor: pointer; }
+      .git-ctx button:hover { background: #e8f1fb; color: #2f6fb3; }
+      .git-ctx button:disabled { opacity: .45; cursor: default; background: transparent; color: #666; }
+      .git-ctx button.danger { color: #dc2626; }
+      .git-ctx .git-ctx-sep { height: 1px; background: #e5e7eb; margin: 3px 1px; }
+    `;
+    document.head.appendChild(s);
+    styleReady = true;
+  }
+
+  function close() {
+    if (active) { active.remove(); active = null; }
+    document.querySelectorAll(".ctx-menu").forEach((el) => el.remove());
+    document.removeEventListener("mousedown", onOutside, true);
+    document.removeEventListener("keydown", onKey, true);
+  }
+
+  function onOutside(e) {
+    if (active && !active.contains(e.target)) close();
+  }
+  function onKey(e) {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  }
+
+  function menu(e, items) {
+    ensureStyle();
+    close();
+    const box = document.createElement("div");
+    box.className = "git-ctx";
+    for (const item of items || []) {
+      if (!item) {
+        const sep = document.createElement("div");
+        sep.className = "git-ctx-sep";
+        box.appendChild(sep);
+        continue;
+      }
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = item.label;
+      if (item.danger) b.className = "danger";
+      if (item.disabled) b.disabled = true;
+      b.onclick = () => {
+        close();
+        if (!item.disabled && item.run) item.run();
+      };
+      box.appendChild(b);
+    }
+    document.body.appendChild(box);
+    const r = box.getBoundingClientRect();
+    const x = Math.min(Math.max(4, e.clientX), Math.max(4, window.innerWidth - r.width - 8));
+    const y = Math.min(Math.max(4, e.clientY), Math.max(4, window.innerHeight - r.height - 8));
+    box.style.left = x + "px";
+    box.style.top = y + "px";
+    active = box;
+    setTimeout(() => {
+      document.addEventListener("mousedown", onOutside, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+    return box;
+  }
+
+  async function copy(text) {
+    const value = String(text == null ? "" : text);
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch (err) {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand("copy"); } finally { ta.remove(); }
+    }
+    if (window.GitWeb && window.GitWeb.toast) window.GitWeb.toast("已复制");
+  }
+
+  function editMenu(e, target) {
+    const start = target.selectionStart == null ? 0 : target.selectionStart;
+    const end = target.selectionEnd == null ? 0 : target.selectionEnd;
+    const selected = () => target.value.slice(target.selectionStart, target.selectionEnd);
+    const replace = (text) => {
+      const s = target.selectionStart, t = target.selectionEnd;
+      target.setRangeText(text, s, t, "end");
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    menu(e, [
+      { label: "撤销", run: () => { try { document.execCommand("undo"); } catch (err) {} } },
+      { label: "重做", run: () => { try { document.execCommand("redo"); } catch (err) {} } },
+      null,
+      { label: "剪切", disabled: start === end, run: () => { copy(selected()); replace(""); } },
+      { label: "复制", disabled: start === end, run: () => copy(selected()) },
+      { label: "粘贴", run: async () => {
+        try {
+          const text = await navigator.clipboard.readText();
+          replace(text);
+        } catch (err) {
+          if (window.GitWeb && window.GitWeb.toast) window.GitWeb.toast("浏览器没有授予剪贴板读取权限", "err");
+        }
+      } },
+      { label: "全选", run: () => target.select() },
+    ]);
+  }
+
+  document.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented) return;
+    close();
+    const t = e.target;
+    if (t && t.closest && t.closest("input, textarea")) {
+      e.preventDefault();
+      editMenu(e, t.closest("input, textarea"));
+      return;
+    }
+    e.preventDefault();
+  });
+
+  window.GitCtx = { menu, editMenu, copy, close };
+})();

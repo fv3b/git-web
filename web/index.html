@@ -19,15 +19,9 @@
     </div>
   </div>
   <span class="sp"></span>
-  <select id="branch-select" class="branch-select" title="切换分支"></select>
-  <button class="btn small" id="btn-new-branch">新建分支</button>
-  <button class="btn small" id="btn-fetch">抓取</button>
-  <button class="btn small" id="btn-pull">拉取</button>
-  <button class="btn small" id="btn-push">推送</button>
   <span class="view-switch">
     <button data-view="worktree" class="on">文件管理</button>
-    <button data-view="status">文件状态</button>
-    <button data-view="history">历史</button>
+    <button data-view="git">Git 管理</button>
   </span>
 </header>
 <main id="app"></main>
@@ -36,11 +30,15 @@
   <div class="modal" id="modal-box"></div>
 </div>
 <script src="/web/api.js"></script>
+<script src="/web/ctx.js"></script>
+<script src="/web/split.js"></script>
 <script src="/web/editor.js"></script>
 <script src="/web/graph.js"></script>
 <script src="/web/worktree.js"></script>
 <script src="/web/status.js"></script>
 <script src="/web/history.js"></script>
+<script src="/web/stash.js"></script>
+<script src="/web/gitview.js"></script>
 <script src="/web/app.js"></script>
 </body>
 </html>

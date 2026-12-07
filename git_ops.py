@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -533,6 +534,10 @@ def refs(repo: Path) -> dict:
         if ref.startswith("refs/tags/") and peeled:
             sha = peeled
         item = {"name": ref, "sha": sha, "upstream": upstream, "track": track}
+        ahead = re.search(r"ahead (\d+)", track or "")
+        behind = re.search(r"behind (\d+)", track or "")
+        item["ahead"] = int(ahead.group(1)) if ahead else 0
+        item["behind"] = int(behind.group(1)) if behind else 0
         if ref.startswith("refs/heads/"):
             item["name"] = ref[len("refs/heads/"):]
             local.append(item)
@@ -546,7 +551,15 @@ def refs(repo: Path) -> dict:
 
 
 def branches(repo: Path) -> dict:
-    return refs(repo)
+    data = refs(repo)
+    st = status(repo)
+    dirty = len({e["path"] for e in st["staged"] + st["unstaged"]} | set(st["conflicts"]))
+    data["dirty_count"] = dirty
+    for item in data["local"]:
+        if item["name"] == data["current"]:
+            item["dirty"] = dirty
+            break
+    return data
 
 
 def checkout(repo: Path, branch: str | None) -> dict:
@@ -589,6 +602,137 @@ def commit(repo: Path, message: str | None) -> dict:
     sha = run_git_text(repo, ["rev-parse", "HEAD"]).strip()
     subject = run_git_text(repo, ["log", "-1", "--format=%s"]).strip()
     return {"hash": sha, "subject": subject}
+
+
+# ---------- stash ----------
+
+_STASH_REF_RE = re.compile(r"^stash@\{\d+\}$")
+
+
+def _stash_ref(ref: str | None) -> str:
+    ref = (ref or "").strip()
+    if not _STASH_REF_RE.match(ref):
+        raise ApiError(400, "bad_stash_ref", "贮藏引用不合法")
+    return ref
+
+
+def stash_list(repo: Path) -> dict:
+    try:
+        raw = run_git_text(repo, ["stash", "list", "--format=%gd%x00%gs%x00%aI%x00%H"])
+    except ApiError:
+        return {"stashes": []}
+    out = []
+    for line in raw.splitlines():
+        parts = line.split("\x00")
+        if len(parts) < 4:
+            continue
+        ref, message, date, sha = (p.strip() for p in parts[:4])
+        m = re.search(r"\{(\d+)\}", ref)
+        out.append({
+            "ref": ref,
+            "index": int(m.group(1)) if m else len(out),
+            "message": message,
+            "date": date,
+            "hash": sha,
+        })
+    return {"stashes": out}
+
+
+def stash_push(repo: Path, message: str | None, include_untracked: bool = False) -> dict:
+    st = status(repo)
+    if not (st["staged"] or st["unstaged"] or st["conflicts"]):
+        raise ApiError(400, "nothing_to_stash", "没有可贮藏的改动")
+    args = ["stash", "push"]
+    if include_untracked:
+        args.append("--include-untracked")
+    msg = (message or "").strip()
+    if msg:
+        args.extend(["-m", msg])
+    run_git_text(repo, args)
+    return {"stashes": stash_list(repo)["stashes"]}
+
+
+def _stash_show(repo: Path, flag: str, ref: str) -> str:
+    try:
+        return run_git_text(repo, ["stash", "show", "--include-untracked", flag, ref])
+    except ApiError:
+        return run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", flag, "-r", f"{ref}^1", ref])
+
+
+def stash_detail(repo: Path, ref: str | None) -> dict:
+    ref = _stash_ref(ref)
+    raw = run_git_text(repo, ["show", "-s", "--format=%H%x00%s%x00%aI", ref])
+    parts = [p.strip() for p in raw.split("\x00")]
+    if len(parts) < 3:
+        raise ApiError(404, "stash_not_found", "找不到这个贮藏")
+    sha, subject, date = parts[:3]
+    name_status = _stash_show(repo, "--name-status", ref)
+    numstat = _stash_show(repo, "--numstat", ref)
+    adds: dict[str, tuple[int | None, int | None]] = {}
+    for line in numstat.splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 3:
+            a, d, p = cols[0], cols[1], cols[2]
+            adds[p] = (int(a) if a.isdigit() else None, int(d) if d.isdigit() else None)
+    files = []
+    seen: set[str] = set()
+    for line in name_status.splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 4 and cols[0].startswith("R"):
+            status, old, path = "R", cols[1], cols[2]
+        elif len(cols) >= 2:
+            status, old, path = cols[0][:1], None, cols[-1]
+        else:
+            continue
+        if path in seen:
+            continue
+        seen.add(path)
+        a, d = adds.get(path, (None, None))
+        files.append({"path": path, "old_path": old, "status": status, "additions": a, "deletions": d})
+    return {
+        "ref": ref,
+        "hash": sha,
+        "message": subject,
+        "date": date,
+        "files": files,
+    }
+
+
+def stash_diff(repo: Path, ref: str | None, path: str | None) -> dict:
+    ref = _stash_ref(ref)
+    if not path:
+        raise ApiError(400, "path_required", "缺少文件路径")
+    old_text = ""
+    try:
+        old_text = run_git_text(repo, ["show", f"{ref}^1:{path}"])
+    except ApiError:
+        old_text = ""
+    try:
+        new_text = run_git_text(repo, ["show", f"{ref}:{path}"])
+    except ApiError:
+        try:
+            new_text = run_git_text(repo, ["show", f"{ref}^3:{path}"])
+        except ApiError:
+            new_text = ""
+    binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
+    return {
+        "path": path,
+        "old_text": None if binary else old_text,
+        "new_text": None if binary else new_text,
+        "binary": binary,
+    }
+
+
+def stash_apply(repo: Path, ref: str | None, pop: bool = False) -> dict:
+    ref = _stash_ref(ref)
+    run_git_text(repo, ["stash", "pop" if pop else "apply", ref])
+    return {"ref": ref, "popped": bool(pop)}
+
+
+def stash_drop(repo: Path, ref: str | None) -> dict:
+    ref = _stash_ref(ref)
+    run_git_text(repo, ["stash", "drop", ref])
+    return {"ref": ref}
 
 
 def _current_branch(repo: Path) -> str:

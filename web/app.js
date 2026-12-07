@@ -1,24 +1,30 @@
 /* git-web app shell: URL, repo header, home, view routing. */
 (function () {
   "use strict";
-  const { get, post } = window.GitApi;
+  const { get } = window.GitApi;
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const RECENT_KEY = "git-web.recent";
+  const rawView = params.get("view");
+  const startView = rawView === "git" || rawView === "status" || rawView === "history"
+    ? "git"
+    : (rawView === "worktree" ? "worktree" : "worktree");
+  const startTab = rawView === "history" ? "history" : (rawView === "status" ? "status" : (params.get("tab") || "status"));
 
   const state = {
     repo: params.get("repo") || "",
-    view: params.get("view") === "history" ? "history" : (params.get("view") === "status" ? "status" : "worktree"),
+    view: startView,
+    tab: ["status", "history", "stash"].includes(startTab) ? startTab : "status",
     path: params.get("path") || "",
     info: null,
-    current: null,
   };
   let mountedRepo = null;
   let worktreeEl = null;
-  let historyEl = null;
-  let historyPath = null;
-  let statusEl = null;
-  window.GitWeb = { state, navigate, toast, refreshRepo, setDirty, showModal, hideModal };
+  let gitEl = null;
+  window.GitWeb = {
+    state, navigate, toast, refreshRepo, setDirty, showModal, hideModal,
+    setGitLocation, refreshWorktree, openInWorktree,
+  };
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
@@ -78,14 +84,36 @@
     });
   }
 
-  function navigate(patch) {
-    Object.assign(state, patch);
+  function writeUrl() {
     const url = new URL(location.href);
     if (state.repo) url.searchParams.set("repo", state.repo); else url.searchParams.delete("repo");
     url.searchParams.set("view", state.view);
-    if (state.path) url.searchParams.set("path", state.path); else url.searchParams.delete("path");
+    if (state.view === "git") {
+      url.searchParams.set("tab", state.tab);
+      if (state.path) url.searchParams.set("path", state.path); else url.searchParams.delete("path");
+    } else {
+      url.searchParams.delete("tab");
+      if (state.path) url.searchParams.set("path", state.path); else url.searchParams.delete("path");
+    }
     history.replaceState(null, "", url);
+  }
+
+  function navigate(patch) {
+    Object.assign(state, patch);
+    writeUrl();
     render();
+  }
+
+  function setGitLocation(tab, path) {
+    state.view = "git";
+    state.tab = ["status", "history", "stash"].includes(tab) ? tab : "status";
+    if (state.tab === "history") {
+      if (path !== undefined) state.path = path || "";
+    } else {
+      state.path = "";
+    }
+    writeUrl();
+    setViewButtons();
   }
 
   function setDirty(dirty) {
@@ -110,8 +138,7 @@
     state.info = await get("/api/repo", { repo: state.repo });
     remember(state.repo);
     renderHeader();
-    const branches = await get("/api/branches", { repo: state.repo });
-    fillBranches(branches);
+    window.dispatchEvent(new CustomEvent("git-web:repo-changed"));
   }
 
   function renderHeader() {
@@ -125,59 +152,24 @@
     if (state.info.ahead) sync.push(`↑${state.info.ahead}`);
     if (state.info.behind) sync.push(`↓${state.info.behind}`);
     $("repo-sync").textContent = sync.join(" ");
-    $("btn-push").disabled = !state.info.remotes || !state.info.remotes.length;
-    $("btn-pull").disabled = !state.info.remotes || !state.info.remotes.length;
-    $("btn-fetch").disabled = !state.info.remotes || !state.info.remotes.length;
+    document.title = `${state.view === "git" ? "Git 管理" : "文件管理"} · ${state.info.name || "Git 工作台"}`;
     setViewButtons();
   }
 
-  function fillBranches(data) {
-    const sel = $("branch-select");
-    sel.replaceChildren();
-    const current = data.current || (state.info && state.info.branch);
-    const add = (label, value, group) => {
-      const o = document.createElement("option");
-      o.textContent = label;
-      o.value = value;
-      if (value === current) o.selected = true;
-      group.appendChild(o);
-    };
-    const local = document.createElement("optgroup");
-    local.label = "本地分支";
-    for (const b of data.local || []) add(b.name, b.name, local);
-    sel.appendChild(local);
-    sel.onchange = async () => {
-      const branch = sel.value;
-      if (!branch || branch === current) return;
-      if (!confirm(`切换到分支 ${branch}？`)) { sel.value = current; return; }
-      try {
-        await post("/api/checkout", { repo: state.repo, branch });
-        toast("已切换分支");
-        state.path = "";
-        await refreshRepo();
-        render();
-      } catch (e) {
-        toast("切换失败：" + e.message, "err");
-        await refreshRepo();
-      }
-    };
-  }
-
   function teardownViews() {
-    for (const el of [worktreeEl, historyEl, statusEl]) {
+    for (const el of [worktreeEl, gitEl]) {
       if (el && typeof el.__destroy === "function") {
         try { el.__destroy(); } catch (e) {}
       }
     }
     mountedRepo = null;
     worktreeEl = null;
-    historyEl = null;
-    historyPath = null;
-    statusEl = null;
+    gitEl = null;
   }
 
   function home() {
     teardownViews();
+    document.title = "Git 工作台";
     const wrap = document.createElement("div");
     wrap.className = "home";
     wrap.innerHTML = `
@@ -198,13 +190,13 @@
       const row = document.createElement("button");
       row.className = "recent-row";
       row.textContent = r;
-      row.onclick = () => { navigate({ repo: r, view: "worktree", path: "" }); };
+      row.onclick = () => { navigate({ repo: r, view: "worktree", tab: "status", path: "" }); };
       list.appendChild(row);
     }
     const open = () => {
       const p = $("home-path").value.trim();
       if (!p) return;
-      navigate({ repo: p, view: "worktree", path: "" });
+      navigate({ repo: p, view: "worktree", tab: "status", path: "" });
     };
     $("home-open").onclick = open;
     $("home-path").addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
@@ -220,7 +212,7 @@
     } catch (e) {
       $("app").innerHTML = `<div class="fatal"><b>打不开这个仓库</b><p>${esc(e.message)}</p><button class="btn" id="fatal-home">回到首页</button></div>`;
       $("app-head").classList.add("hidden");
-      $("fatal-home").onclick = () => navigate({ repo: "", view: "worktree", path: "" });
+      $("fatal-home").onclick = () => navigate({ repo: "", view: "worktree", tab: "status", path: "" });
       return;
     }
     if (mountedRepo !== state.repo) {
@@ -230,70 +222,65 @@
     if (!worktreeEl) {
       worktreeEl = document.createElement("div");
       worktreeEl.className = "view-root";
-      window.GitWorktree.mount(worktreeEl, state.repo, state.info, state.path);
+      window.GitWorktree.mount(worktreeEl, state.repo, state.info, state.view === "worktree" ? state.path : "");
     }
-    if (state.view === "history") {
-      if (!historyEl || historyPath !== state.path) {
-        if (historyEl && typeof historyEl.__destroy === "function") historyEl.__destroy();
-        historyEl = document.createElement("div");
-        historyEl.className = "view-root";
-        window.GitHistory.mount(historyEl, state.repo, state.info, state.path);
-        historyPath = state.path;
+    if (state.view === "git") {
+      if (!gitEl) {
+        gitEl = document.createElement("div");
+        gitEl.className = "view-root";
+        window.GitManage.mount(gitEl, state.repo, state.info, {
+          tab: state.tab,
+          path: state.path,
+          onOpenFile: openInWorktree,
+        });
       } else {
-        window.GitHistory.refresh(historyEl);
+        window.GitManage.setTab(gitEl, state.tab, state.path);
       }
     }
-    if (state.view === "status") {
-      if (!statusEl) {
-        statusEl = document.createElement("div");
-        statusEl.className = "view-root";
-        window.GitStatusView.mount(statusEl, state.repo, state.info);
-      } else {
-        window.GitStatusView.refresh(statusEl);
-      }
-    }
-    const roots = [worktreeEl, historyEl, statusEl].filter(Boolean);
+    const roots = [worktreeEl, gitEl].filter(Boolean);
     const app = $("app");
     if (roots.length !== app.childElementCount || roots.some((x) => x.parentElement !== app)) {
       app.replaceChildren(...roots);
     }
     worktreeEl.classList.toggle("hidden", state.view !== "worktree");
-    if (historyEl) historyEl.classList.toggle("hidden", state.view !== "history");
-    if (statusEl) statusEl.classList.toggle("hidden", state.view !== "status");
+    if (gitEl) gitEl.classList.toggle("hidden", state.view !== "git");
     if (state.view === "worktree") window.GitWorktree.refresh(worktreeEl);
   }
 
-  // header actions
-  $("btn-home").onclick = () => navigate({ repo: "", view: "worktree", path: "" });
-  $("btn-new-branch").onclick = () => {
-    const name = prompt("新分支名（从当前 HEAD 建）：");
-    if (!name) return;
-    post("/api/branch", { repo: state.repo, name }).then(async () => {
-      toast("已创建并切换到 " + name);
-      await refreshRepo(); render();
-    }).catch((e) => toast("建分支失败：" + e.message, "err"));
-  };
-  async function syncAction(kind) {
-    const label = kind === "push" ? "推送" : kind === "pull" ? "拉取" : "抓取";
-    if (kind !== "fetch" && !confirm(`${label}当前分支？`)) return;
-    try {
-      await post(`/api/${kind}`, { repo: state.repo, remote: "origin", branch: state.info.branch });
-      toast(label + "成功");
-      await refreshRepo();
-      render();
-    } catch (e) {
-      toast(label + "失败：" + e.message, "err");
-    }
+  function refreshWorktree() {
+    if (worktreeEl && window.GitWorktree) window.GitWorktree.refresh(worktreeEl);
   }
-  $("btn-push").onclick = () => syncAction("push");
-  $("btn-pull").onclick = () => syncAction("pull");
-  $("btn-fetch").onclick = () => syncAction("fetch");
+
+  async function openInWorktree(path) {
+    state.view = "worktree";
+    state.path = "";
+    writeUrl();
+    await render();
+    if (worktreeEl && worktreeEl.__open) worktreeEl.__open(path);
+  }
+
+  $("btn-home").onclick = () => navigate({ repo: "", view: "worktree", tab: "status", path: "" });
+  const repoBlock = document.querySelector(".repo-block");
+  if (repoBlock) {
+    repoBlock.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      if (!window.GitCtx || !state.repo) return;
+      GitCtx.menu(e, [
+        { label: "复制仓库路径", run: () => GitCtx.copy(state.repo) },
+        { label: "复制当前分支", run: () => GitCtx.copy(state.info ? state.info.branch : "") },
+        null,
+        { label: "回到首页", run: () => navigate({ repo: "", view: "worktree", tab: "status", path: "" }) },
+      ]);
+    });
+  }
   document.querySelectorAll("[data-view]").forEach((b) => {
     b.onclick = () => {
       const view = b.getAttribute("data-view");
-      navigate({ view, path: "" });
+      if (view === "git") navigate({ view: "git", tab: state.tab || "status", path: "" });
+      else navigate({ view: "worktree", path: "" });
     };
   });
 
+  if (state.repo) writeUrl();
   render();
 })();

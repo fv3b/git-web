@@ -1,22 +1,31 @@
-/* File Status view: split staged/unstaged lists + diff + commit. */
+/* File Status view: split staged/unstaged lists + diff + commit.
+   Can be mounted standalone or embedded inside the Git management page. */
 (function () {
   "use strict";
   const { get, post } = window.GitApi;
   const esc = window.esc;
+  const LS_W = "git-web.statusListW";
+  const LS_H = "git-web.statusStagedH";
+  const STATUS_LABELS = { A: "新增", M: "修改", D: "删除", R: "重命名", C: "解决冲突", U: "新增", "?": "新增" };
 
-  function mount(root, repo, info) {
+  function mount(root, repo, info, options) {
+    const opts = options || {};
+    const embedded = !!opts.embedded;
     const state = {
       repo, info, staged: [], unstaged: [], conflicts: [], selected: null, section: "",
       sort: "status", q: "", diffEditor: null, diffPath: null, diffSection: "",
+      listW: window.GitSplit ? GitSplit.num(LS_W, 52) : 52,
+      stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
+
     root.innerHTML = `
-      <div class="status-view">
-        <aside class="status-sidebar">
+      <div class="status-view${embedded ? " embedded" : ""}">
+        ${embedded ? "" : `<aside class="status-sidebar">
           <div class="refs-head"><b>文件状态</b></div>
-          <div class="status-side-current">Working Copy</div>
+          <div class="status-side-current">工作副本</div>
           <div id="status-refs" class="refs-list"></div>
-        </aside>
+        </aside>`}
         <section class="status-main">
           <div class="status-filter">
             <select id="status-sort" title="排序">
@@ -28,28 +37,36 @@
             <span class="sp"></span>
             <span id="status-summary" class="hint"></span>
           </div>
-          <div class="status-body">
-            <div class="status-lists">
+          <div class="status-body" id="status-body">
+            <div class="status-lists" id="status-lists">
               <div class="status-pane staged-pane" id="staged-pane">
                 <div class="status-pane-head">
-                  <label class="check" title="有已暂存文件时勾选；取消勾选＝全部取消暂存"><input type="checkbox" id="staged-check"> <b>Staged files</b></label>
+                  <label class="check" title="有已暂存文件时勾选；取消勾选＝全部取消暂存"><input type="checkbox" id="staged-check"> <b>已暂存文件</b></label>
                   <span id="staged-count" class="hint"></span>
                 </div>
                 <div class="status-file-list" id="staged-list"></div>
               </div>
+              <div class="split-h status-split-h" id="status-split-h" role="separator" aria-orientation="horizontal" title="拖动调整已暂存 / 未暂存高度"></div>
               <div class="status-pane unstaged-pane" id="unstaged-pane">
                 <div class="status-pane-head">
-                  <label class="check" title="勾选＝全部暂存"><input type="checkbox" id="unstaged-check"> <b>Unstaged files</b></label>
+                  <label class="check" title="勾选＝全部暂存"><input type="checkbox" id="unstaged-check"> <b>未暂存文件</b></label>
                   <span id="unstaged-count" class="hint"></span>
                 </div>
                 <div class="status-file-list" id="unstaged-list"></div>
               </div>
             </div>
-            <div class="status-diff" id="status-diff"><div class="hint pad">选择文件查看 diff</div></div>
+            <div class="split-v" id="status-split-v" role="separator" aria-orientation="vertical" title="拖动调整列表与 diff 宽度"></div>
+            <div class="status-diff" id="status-diff"><div class="hint pad">选择文件查看差异</div></div>
           </div>
           <div class="status-commit">
             <div class="commit-avatar">我</div>
-            <textarea id="status-message" placeholder="Commit message"></textarea>
+            <div class="commit-box">
+              <textarea id="status-message" placeholder="提交说明（Ctrl+Enter 提交）"></textarea>
+              <div class="commit-tools">
+                <button id="status-gen" class="link-btn" title="根据已暂存文件生成一段可编辑的提交说明">生成提交日志</button>
+                <span id="status-commit-hint" class="hint"></span>
+              </div>
+            </div>
             <button id="status-commit" class="btn primary">提交</button>
             <button id="status-commit-push" class="btn">提交并推送</button>
           </div>
@@ -57,6 +74,14 @@
       </div>`;
 
     const $ = (id) => root.querySelector("#" + id);
+    const bodyEl = $("status-body");
+    const listsEl = $("status-lists");
+
+    function applySizes() {
+      bodyEl.style.setProperty("--status-list-w", state.listW + "%");
+      listsEl.style.setProperty("--staged-h", state.stagedH + "%");
+    }
+    applySizes();
 
     function sortRows(rows) {
       const copy = rows.slice();
@@ -67,14 +92,23 @@
       return copy;
     }
 
+    function dirtyCount() {
+      const set = new Set();
+      for (const f of state.staged) set.add(f.path);
+      for (const f of state.unstaged) set.add(f.path);
+      for (const f of state.conflicts) set.add(f);
+      return set.size;
+    }
+
     function rowEl(f, section) {
       const row = document.createElement("div");
       row.className = "status-file-row" + (state.selected === f.path && state.section === section ? " on" : "");
       row.draggable = true;
+      row.title = f.path;
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
       row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span>
-        <span class="status-file-name" title="${esc(f.path)}">${esc(name)}<span class="status-file-dir">${esc(dir)}</span></span>
+        <span class="status-file-name">${esc(name)}<span class="status-file-dir">${esc(dir)}</span></span>
         <button class="mini" title="${section === "staged" ? "取消暂存" : "暂存"}">${section === "staged" ? "−" : "＋"}</button>`;
       row.onclick = (e) => {
         if (e.target.closest("button")) return;
@@ -88,6 +122,19 @@
         e.dataTransfer.setData("text/plain", JSON.stringify({ path: f.path, section }));
         e.dataTransfer.effectAllowed = "move";
       });
+      row.oncontextmenu = (e) => {
+        e.preventDefault();
+        const items = [
+          { label: "查看差异", run: () => select(f, section) },
+          { label: section === "staged" ? "取消暂存" : "暂存", run: () => move(f, section === "staged" ? "unstage" : "stage") },
+          null,
+          { label: "查看文件历史", run: () => opts.onOpenHistory && opts.onOpenHistory(f.path) },
+          { label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(f.path) },
+          null,
+          { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
+        ];
+        if (window.GitCtx) GitCtx.menu(e, items);
+      };
       return row;
     }
 
@@ -105,6 +152,9 @@
       $("unstaged-check").checked = false;
       $("status-commit").disabled = state.staged.length === 0;
       $("status-commit-push").disabled = state.staged.length === 0 || !(currentInfo().remotes || []).length;
+      const hint = $("status-commit-hint");
+      if (hint) hint.textContent = state.staged.length ? `${state.staged.length} 个文件将进入本次提交` : "先暂存文件";
+      if (opts.onCount) opts.onCount(dirtyCount());
     }
 
     async function refresh() {
@@ -129,7 +179,7 @@
         if (!target) {
           target = state.staged[0] ? [state.staged[0], "staged"] : (state.unstaged[0] ? [state.unstaged[0], "unstaged"] : null);
         }
-        if (target) select(target[0], target[1], target[0].path === state.diffPath && target[1] === state.diffSection);
+        if (target) select(target[0], target[1]);
         else {
           state.selected = null; state.section = "";
           if (state.diffEditor) { state.diffEditor.destroy(); state.diffEditor = null; }
@@ -141,7 +191,7 @@
       }
     }
 
-    async function select(f, section, silent) {
+    function select(f, section) {
       state.selected = f.path;
       state.section = section;
       renderLists();
@@ -154,7 +204,7 @@
       host.innerHTML = "";
       state.diffPath = f.path;
       state.diffSection = section;
-      if (f.binary) { host.innerHTML = `<div class="hint pad">二进制文件，无法显示文本 diff。</div>`; return; }
+      if (f.binary) { host.innerHTML = `<div class="hint pad">二进制文件，无法显示文本差异。</div>`; return; }
       state.diffEditor = window.GitEditor.mountEditor(host, {
         repo, path: f.path, readonly: true, view: section === "staged" ? "staged" : "unstaged",
         onState: (msg) => { if (msg.type === "changed" || msg.type === "saved") refresh(); },
@@ -166,7 +216,8 @@
       try {
         await post("/api/stage", { repo, paths: [f.path], mode });
         await refresh();
-        window.GitWeb.refreshRepo().catch(() => {});
+        if (opts.onChanged) opts.onChanged();
+        else window.GitWeb.refreshRepo().catch(() => {});
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
     }
 
@@ -175,8 +226,27 @@
       try {
         await post("/api/stage", { repo, paths, mode });
         await refresh();
-        window.GitWeb.refreshRepo().catch(() => {});
+        if (opts.onChanged) opts.onChanged();
+        else window.GitWeb.refreshRepo().catch(() => {});
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
+    }
+
+    function generateLog() {
+      if (!state.staged.length) { window.GitWeb.toast("先暂存文件再生成日志", "err"); return; }
+      const rows = state.staged.slice().sort((a, b) => a.path.localeCompare(b.path));
+      const labels = (f) => STATUS_LABELS[(f.status || "M").toUpperCase()] || "修改";
+      let title;
+      if (rows.length === 1) {
+        title = `${labels(rows[0])} ${rows[0].path}`;
+      } else {
+        const kinds = new Set(rows.map((f) => labels(f)));
+        title = kinds.size === 1 ? `${[...kinds][0]} ${rows.length} 个文件` : `更新 ${rows.length} 个文件`;
+      }
+      const lines = rows.map((f) => `- ${labels(f)} ${f.path}`);
+      const value = rows.length === 1 ? title : title + "\n\n" + lines.join("\n");
+      $("status-message").value = value;
+      $("status-message").focus();
+      $("status-message").setSelectionRange(value.length, value.length);
     }
 
     async function commit(pushAfter) {
@@ -197,7 +267,7 @@
           } catch (e) { window.GitWeb.toast("已提交，但推送失败：" + e.message, "err"); }
         }
         await refresh();
-        loadRefs();
+        if (opts.onChanged) opts.onChanged();
         window.GitWeb.refreshRepo().catch(() => {});
       } catch (e) {
         window.GitWeb.toast("提交失败：" + e.message, "err");
@@ -208,9 +278,11 @@
     }
 
     async function loadRefs() {
+      if (embedded) return;
       try {
         const r = await get("/api/branches", { repo });
         const list = $("status-refs");
+        if (!list) return;
         list.replaceChildren();
         const group = (label, rows) => {
           if (!rows || !rows.length) return;
@@ -222,10 +294,10 @@
             list.appendChild(d);
           }
         };
-        group("Branches", r.local);
-        group("Tags", r.tags);
-        group("Remotes", r.remote);
-      } catch (e) { /* sidebar is informational */ }
+        group("分支", r.local);
+        group("标签", r.tags);
+        group("远程", r.remote);
+      } catch (e) { /* informational sidebar */ }
     }
 
     $("status-sort").onchange = (e) => { state.sort = e.target.value; renderLists(); };
@@ -234,13 +306,19 @@
       if (!e.target.checked) all("unstage", state.staged.map((x) => x.path));
       else renderLists();
     };
-    // Section checkbox is a bulk switch: stage everything / unstage everything.
     $("unstaged-check").onchange = (e) => {
       if (e.target.checked) all("stage", state.unstaged.map((x) => x.path));
       else renderLists();
     };
     $("status-commit").onclick = () => commit(false);
     $("status-commit-push").onclick = () => commit(true);
+    $("status-gen").onclick = generateLog;
+    $("status-message").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        commit(e.shiftKey);
+      }
+    });
 
     for (const id of ["staged-pane", "unstaged-pane"]) {
       const pane = $(id);
@@ -257,7 +335,23 @@
       });
     }
 
+    if (window.GitSplit) {
+      GitSplit.drag($("status-split-v"), (ev) => {
+        const r = bodyEl.getBoundingClientRect();
+        const pct = GitSplit.clamp(((ev.clientX - r.left) / Math.max(1, r.width)) * 100, 28, 72);
+        state.listW = pct;
+        bodyEl.style.setProperty("--status-list-w", pct + "%");
+      }, () => GitSplit.save(LS_W, state.listW));
+      GitSplit.drag($("status-split-h"), (ev) => {
+        const r = listsEl.getBoundingClientRect();
+        const pct = GitSplit.clamp(((ev.clientY - r.top) / Math.max(1, r.height)) * 100, 16, 84);
+        state.stagedH = pct;
+        listsEl.style.setProperty("--staged-h", pct + "%");
+      }, () => GitSplit.save(LS_H, state.stagedH));
+    }
+
     root.__refresh = async () => { await refresh(); loadRefs(); };
+    root.__focusMessage = () => { const t = $("status-message"); if (t) t.focus(); };
     const onFocus = () => { if (!root.classList.contains("hidden")) refresh(); };
     const onVisible = () => { if (!document.hidden) onFocus(); };
     window.addEventListener("focus", onFocus);

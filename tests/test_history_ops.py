@@ -53,6 +53,43 @@ class HistoryOpsTests(unittest.TestCase):
             self.assertIn("TWO", diff["new_text"])
             self.assertIn("two", diff["old_text"])
 
+    def test_branches_include_dirty_count(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "a.txt", "one\nTWO\nthree\n")
+            data = git_ops.branches(repo)
+            self.assertEqual(data["dirty_count"], 1)
+            current = [b for b in data["local"] if b["name"] == data["current"]][0]
+            self.assertEqual(current["dirty"], 1)
+
+    def test_stash_lifecycle(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "a.txt", "one\nTWO\nthree\n")
+            git_ops.stash_push(repo, "wip")
+            stashes = git_ops.stash_list(repo)["stashes"]
+            self.assertEqual(len(stashes), 1)
+            self.assertIn("wip", stashes[0]["message"])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\ntwo\nthree\n")
+            detail = git_ops.stash_detail(repo, stashes[0]["ref"])
+            self.assertEqual(detail["files"][0]["path"], "a.txt")
+            diff = git_ops.stash_diff(repo, stashes[0]["ref"], "a.txt")
+            self.assertIn("TWO", diff["new_text"])
+            self.assertIn("two", diff["old_text"])
+            git_ops.stash_apply(repo, stashes[0]["ref"], pop=True)
+            self.assertIn("TWO", (repo / "a.txt").read_text(encoding="utf-8"))
+            self.assertEqual(git_ops.stash_list(repo)["stashes"], [])
+
+    def test_stash_include_untracked(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            write(repo / "new.txt", "new\n")
+            git_ops.stash_push(repo, "with untracked", include_untracked=True)
+            self.assertFalse((repo / "new.txt").exists())
+            ref = git_ops.stash_list(repo)["stashes"][0]["ref"]
+            git_ops.stash_apply(repo, ref, pop=True)
+            self.assertTrue((repo / "new.txt").exists())
+
     def test_commit_only_staged_and_nothing_staged(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
