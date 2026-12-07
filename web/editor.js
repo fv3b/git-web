@@ -2,6 +2,7 @@
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
+  const getTheme = () => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 
   function mountEditor(host, { repo, path, readonly, view, onDirty, onState, onError }) {
     const frame = document.createElement("iframe");
@@ -13,13 +14,14 @@
     const send = (type, payload = {}) => {
       if (frame.contentWindow) frame.contentWindow.postMessage({ source: "git-web-parent", type, ...payload }, "*");
     };
+    const onTheme = () => send("setTheme", { theme: getTheme() });
     const onMsg = (ev) => {
       if (ev.source !== frame.contentWindow) return;
       const msg = ev.data || {};
       if (msg.source !== "git-web-editor") return;
       if (msg.type === "ready") {
         ready = true;
-        send("init", { repo, path, readonly: !!readonly, view: pendingDiff || view || "all" });
+        send("init", { repo, path, readonly: !!readonly, view: pendingDiff || view || "all", theme: getTheme() });
       } else if (msg.type === "dirty") {
         if (onDirty) onDirty(!!msg.dirty);
       } else if (msg.type === "saved" || msg.type === "changed" || msg.type === "binary") {
@@ -49,6 +51,7 @@
       }
     };
     window.addEventListener("message", onMsg);
+    window.addEventListener("git-web:theme-changed", onTheme);
     return {
       frame,
       setDiffView: (v) => { pendingDiff = v; send("setDiffView", { view: v }); },
@@ -57,6 +60,7 @@
       destroy: () => {
         send("destroy");
         window.removeEventListener("message", onMsg);
+        window.removeEventListener("git-web:theme-changed", onTheme);
         frame.remove();
       },
     };
@@ -71,20 +75,23 @@
     const send = (type, payload = {}) => {
       if (frame.contentWindow) frame.contentWindow.postMessage({ source: "git-web-parent", type, ...payload }, "*");
     };
+    const onTheme = () => send("setTheme", { theme: getTheme() });
     const onMsg = (ev) => {
       if (ev.source !== frame.contentWindow) return;
       const msg = ev.data || {};
       if (msg.source === "git-web-diff" && msg.type === "ready" && !ready) {
         ready = true;
-        send("init", { oldText, newText });
+        send("init", { oldText, newText, theme: getTheme() });
       }
     };
     window.addEventListener("message", onMsg);
+    window.addEventListener("git-web:theme-changed", onTheme);
     return {
       frame,
       destroy: () => {
         send("destroy");
         window.removeEventListener("message", onMsg);
+        window.removeEventListener("git-web:theme-changed", onTheme);
         frame.remove();
       },
     };

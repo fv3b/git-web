@@ -48,6 +48,10 @@
 
   const send = (type, payload = {}) => parent.postMessage({ source: "git-web-editor", type, ...payload }, "*");
 
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+  }
+
   async function request(method, url, body) {
     const opts = { method, headers: {} };
     if (body !== undefined) {
@@ -642,11 +646,14 @@
     const msg = ev.data || {};
     if (msg.source !== "git-web-parent") return;
     if (msg.type === "init") {
+      applyTheme(msg.theme);
       repo = msg.repo;
       path = msg.path;
       readonly = !!msg.readonly;
       if (msg.view && ["all", "unstaged", "staged"].includes(msg.view)) diffView = msg.view;
       load();
+    } else if (msg.type === "setTheme") {
+      applyTheme(msg.theme);
     } else if (msg.type === "setDiffView") {
       setDiffView(msg.view);
     } else if (msg.type === "save") {

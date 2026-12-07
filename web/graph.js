@@ -1,7 +1,10 @@
 /* Lane layout + SVG rendering for the SourceTree-style commit graph. */
 (function () {
   "use strict";
-  const PALETTE = ["#4a90e2", "#4caf50", "#9c27b0", "#ff9800", "#f44336", "#00acc1", "#8d6e63", "#3f51b5"];
+  const PALETTE = [
+    "var(--lane-0, #4a90e2)", "var(--lane-1, #4caf50)", "var(--lane-2, #9c27b0)", "var(--lane-3, #ff9800)",
+    "var(--lane-4, #f44336)", "var(--lane-5, #00acc1)", "var(--lane-6, #8d6e63)", "var(--lane-7, #3f51b5)",
+  ];
 
   function layoutLanes(commits, opts) {
     const rowHeight = (opts && opts.rowHeight) || 28;
@@ -96,7 +99,7 @@
       const cy = r.y;
       const color = PALETTE[r.lane % PALETTE.length];
       const merge = (r.commit.parents || []).length > 1;
-      parts.push(`<circle cx="${cx}" cy="${cy}" r="${merge ? 4.5 : 4}" fill="${merge ? "#fff" : color}" stroke="${color}" stroke-width="${merge ? 2.5 : 1.5}"/>`);
+      parts.push(`<circle cx="${cx}" cy="${cy}" r="${merge ? 4.5 : 4}" fill="${merge ? "var(--bg, #fff)" : color}" stroke="${color}" stroke-width="${merge ? 2.5 : 1.5}"/>`);
     }
     parts.push("</svg>");
     return parts.join("");

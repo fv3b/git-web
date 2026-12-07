@@ -5,6 +5,7 @@
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const RECENT_KEY = "git-web.recent";
+  const THEME_KEY = "git-web.theme";
   const rawView = params.get("view");
   const startView = rawView === "git" || rawView === "status" || rawView === "history"
     ? "git"
@@ -25,7 +26,46 @@
     state, navigate, toast, refreshRepo, setDirty, showModal, hideModal,
     dialog, confirm: confirmDialog, prompt: promptDialog,
     setGitLocation, refreshWorktree, openInWorktree,
+    getTheme, setTheme: (theme) => applyTheme(theme, { persist: true }),
   };
+
+  function getTheme() {
+    return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  }
+
+  function applyTheme(theme, opts) {
+    const o = opts || {};
+    const next = theme === "dark" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    document.querySelectorAll("[data-theme-toggle]").forEach((btn) => {
+      const dark = next === "dark";
+      btn.textContent = dark ? "日" : "夜";
+      btn.title = dark ? "切换到日间模式" : "切换到夜间模式";
+      btn.setAttribute("aria-label", btn.title);
+      btn.setAttribute("aria-pressed", String(dark));
+    });
+    if (o.persist) {
+      try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
+    }
+    if (o.notify !== false) {
+      window.dispatchEvent(new CustomEvent("git-web:theme-changed", { detail: { theme: next } }));
+    }
+  }
+
+  function initTheme() {
+    let theme = "light";
+    try { theme = localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light"; } catch (e) {}
+    applyTheme(theme, { notify: false });
+    document.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-theme-toggle]") : null;
+      if (!btn) return;
+      applyTheme(getTheme() === "dark" ? "light" : "dark", { persist: true });
+    });
+    window.addEventListener("storage", (e) => {
+      if (e.key !== THEME_KEY) return;
+      applyTheme(e.newValue === "dark" ? "dark" : "light");
+    });
+  }
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
@@ -258,6 +298,7 @@
     wrap.className = "home";
     wrap.innerHTML = `
       <div class="home-card">
+        <button class="theme-btn home-theme" data-theme-toggle type="button" title="切换到夜间模式" aria-label="切换夜间模式" aria-pressed="false">夜</button>
         <h1>Git 工作台</h1>
         <p class="hint">打开一个本地仓库；每个网页标签可以打开不同仓库。</p>
         <div class="home-row">
@@ -296,6 +337,7 @@
     $("home-open").onclick = open;
     $("home-path").addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
     $("app-head").classList.add("hidden");
+    applyTheme(getTheme(), { notify: false });
   }
 
   async function render() {
@@ -377,6 +419,7 @@
     };
   });
 
+  initTheme();
   if (state.repo) writeUrl();
   render();
 })();

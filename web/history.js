@@ -129,8 +129,8 @@
       const w = Math.max(32, x + 16);
       return `<div class="commit-row uncommitted" data-hash="__worktree__" title="点击回到文件状态">
         <div class="col-graph"><svg width="${w}" height="28" viewBox="0 0 ${w} 28" aria-hidden="true">
-          <circle cx="${x}" cy="14" r="5" fill="#fff" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="3 2.5"/>
-          <path d="M${x} 19 L${x} 28" stroke="#8a8a8a" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
+          <circle cx="${x}" cy="14" r="5" fill="var(--bg, #fff)" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+          <path d="M${x} 19 L${x} 28" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
         </svg></div>
         <div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>
         <div class="col-date">当前</div>

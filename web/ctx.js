@@ -10,15 +10,16 @@
     const s = document.createElement("style");
     s.id = "git-ctx-style";
     s.textContent = `
-      .git-ctx { position: fixed; z-index: 500; min-width: 190px; max-width: 360px; max-height: calc(100vh - 8px); overflow: auto; background: #fff;
-        border: 1px solid #d4d4d4; box-shadow: 0 6px 22px rgba(0,0,0,.18); padding: 3px; border-radius: 5px;
-        font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; color: #333; }
+      .git-ctx { position: fixed; z-index: 500; min-width: 190px; max-width: 360px; max-height: calc(100vh - 8px); overflow: auto; background: var(--card, #fff);
+        border: 1px solid var(--line, #d4d4d4); box-shadow: 0 6px 22px rgba(0,0,0,.18); padding: 3px; border-radius: 5px;
+        font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; color: var(--ink, #333); }
       .git-ctx button { display: block; width: 100%; text-align: left; border: 0; background: transparent;
-        padding: 5px 10px; color: #333; border-radius: 3px; font: inherit; cursor: pointer; }
-      .git-ctx button:hover { background: #e8f1fb; color: #2f6fb3; }
-      .git-ctx button:disabled { opacity: .45; cursor: default; background: transparent; color: #666; }
-      .git-ctx button.danger { color: #dc2626; }
-      .git-ctx .git-ctx-sep { height: 1px; background: #e5e7eb; margin: 3px 1px; }
+        padding: 5px 10px; color: var(--ink, #333); border-radius: 3px; font: inherit; cursor: pointer; }
+      .git-ctx button:hover { background: var(--hover, #e8f1fb); color: var(--accent, #2f6fb3); }
+      .git-ctx button:disabled { opacity: .45; cursor: default; background: transparent; color: var(--muted, #666); }
+      .git-ctx button.danger { color: var(--bad, #dc2626); }
+      .git-ctx .git-ctx-sep { height: 1px; background: var(--line, #e5e7eb); margin: 3px 1px; }
+      html[data-theme="dark"] .git-ctx { box-shadow: 0 6px 22px rgba(0,0,0,.55); }
     `;
     document.head.appendChild(s);
     styleReady = true;

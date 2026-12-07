@@ -4,10 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>git-web diff</title>
+<script>
+  try { if (localStorage.getItem("git-web.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}
+</script>
 <link rel="stylesheet" href="/web/editor-core.css">
 <link rel="stylesheet" href="/web/editor.css">
 </head>
-<body class="with-copybar">
+<body class="with-copybar git-web-frame">
 <div class="copybar">
   <label class="copy-opt" title="复制时带行号和 +/−"><input type="checkbox" id="opt-copy-lines"> 复制含行号</label>
   <label class="copy-opt" title="复制多行时包含删除行"><input type="checkbox" id="opt-copy-deleted"> 复制含删除行</label>

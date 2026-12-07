@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Git 工作台</title>
+<script>
+  try { if (localStorage.getItem("git-web.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}
+</script>
 <link rel="stylesheet" href="/web/styles.css">
 </head>
 <body>
@@ -23,6 +26,7 @@
     <button data-view="worktree" class="on">文件管理</button>
     <button data-view="git">Git 管理</button>
   </span>
+  <button class="theme-btn" data-theme-toggle type="button" title="切换到夜间模式" aria-label="切换夜间模式" aria-pressed="false">夜</button>
 </header>
 <main id="app"></main>
 <div id="toast"></div>

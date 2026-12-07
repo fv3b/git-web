@@ -4,10 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>git-web editor</title>
+<script>
+  try { if (localStorage.getItem("git-web.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}
+</script>
 <link rel="stylesheet" href="/web/editor-core.css">
 <link rel="stylesheet" href="/web/editor.css">
 </head>
-<body>
+<body class="git-web-frame">
 <div class="banner error" id="err-banner" style="display:none"></div>
 <div class="banner conf" id="conf-banner" style="display:none">
   <b>磁盘上的文件刚被外部修改</b>，而本页还有未保存的编辑，两边可能冲突。

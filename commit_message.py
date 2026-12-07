@@ -1,8 +1,9 @@
-"""Generate a short, human-readable commit message from staged changes.
+"""Generate a commit message from staged changes through a real OpenCode session.
 
-Uses OpenCode's stateless text-generation endpoint, so no session is created
-and the helper run cannot become ledger evidence.  The ledger scanner also
-ignores archived / ``临时：git-web%`` sessions as a second line of defense.
+A short-lived helper session is created (and deleted afterwards) so the model
+gets OpenCode's normal system prompt and can follow the repository's own commit
+style.  The helper is titled ``临时：git-web 提交日志`` and the ledger scanner
+also ignores archived / ``临时：git-web%`` sessions as a second line of defense.
 """
 from __future__ import annotations
 
@@ -11,15 +12,20 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
+import urllib.parse
+from datetime import datetime
 from pathlib import Path
 
 from paths import ApiError, run_git_text
 
 _LOCK = threading.Lock()
-MAX_DIFF = 7000
-MODEL_PROVIDER = os.environ.get("GIT_WEB_COMMIT_PROVIDER", "opencode-go")
-MODEL_ID = os.environ.get("GIT_WEB_COMMIT_MODEL", "deepseek-v4.1-flash")
+MAX_DIFF = 40000
+MAX_EXCERPT = 6000
+SESSION_TITLE_PREFIX = "临时：git-web 提交日志"
+API_TIMEOUT = 60
+WAIT_TIMEOUT = 240
 
 
 class CommitMessageError(ApiError):
@@ -29,29 +35,58 @@ class CommitMessageError(ApiError):
 
 def _staged_diff(repo: Path) -> tuple[str, str]:
     stat = run_git_text(repo, ["diff", "--cached", "--stat", "--no-color"])
-    diff = run_git_text(repo, ["diff", "--cached", "--unified=1", "--no-color"])
+    diff = run_git_text(repo, ["diff", "--cached", "--unified=3", "--no-color"])
     if len(diff) > MAX_DIFF:
         diff = diff[:MAX_DIFF] + "\n…（差异过长，已截断）"
     return stat, diff
+
+
+def _recent_commits(repo: Path) -> str:
+    try:
+        return run_git_text(repo, ["log", "-15", "--format=%s", "--no-color"]).strip()
+    except ApiError:
+        return ""
+
+
+def _clip(text: str, limit: int) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "\n…（已截断）"
+
+
+def _compose_prompt(repo: Path, stat: str, diff: str, excerpt: str = "") -> str:
+    log = _recent_commits(repo)
+    parts = [
+        f"项目/仓库：{repo.name}",
+        "",
+        "写一份简短的提交日志。只输出提交日志本身，不要解释、不要代码围栏、不要“白话”段。",
+        "",
+        "## 本仓库最近的提交",
+        log or "（仓库还没有提交记录）",
+        "",
+    ]
+    if excerpt:
+        parts += [
+            "## 可能相关的最近会话（无关就忽略）",
+            excerpt,
+            "",
+        ]
+    parts += [
+        "## 已暂存文件",
+        stat.strip(),
+        "",
+        "## 已暂存 diff",
+        diff.strip(),
+    ]
+    return "\n".join(parts)
 
 
 def build_prompt(repo: Path) -> str:
     stat, diff = _staged_diff(repo)
     if not stat.strip() and not diff.strip():
         raise ApiError(400, "nothing_staged", "先暂存文件再生成提交日志")
-    return (
-        f"项目/仓库：{repo.name}\n"
-        "根据下面已暂存的 Git 改动，写一条中文提交说明。要求：\n"
-        "- 先按模块/目录归类（例如 文件管理、历史图、many 示例、README 文档），不要逐文件罗列。\n"
-        "- 第一行格式：`<项目名> / <模块>：<一句话行为变化>`；涉及多个模块时写最主要的 1~2 个模块。\n"
-        "- 第一行不超过 50 个汉字。\n"
-        "- 正文最多 3 条，每条以模块名开头，写该模块整体改了什么；同一模块的多个文件合并成一条。\n"
-        "- 不要写“本次提交”“更新代码”这种空话；优先写用户能感知的行为变化。\n"
-        "- 只输出提交说明本身，不要解释、不要代码围栏、不要“白话”段。\n"
-        "- 总长度尽量不超过 6 行。\n\n"
-        "已暂存文件：\n" + stat.strip() + "\n\n"
-        "改动摘要：\n" + diff.strip()
-    )
+    return _compose_prompt(repo, stat, diff)
 
 
 def clean_message(text: str) -> str:
@@ -60,26 +95,48 @@ def clean_message(text: str) -> str:
         return ""
     text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
     text = re.sub(r"\s*```$", "", text)
-    text = re.split(r"\n?\s*#{1,3}\s*白话\s*[:：]?", text, maxsplit=1)[0]
+    text = re.split(r"\n?\s*#{1,6}\s*白话\s*[:：]?", text, maxsplit=1)[0]
     text = re.split(r"\n\s*白话\s*[:：]", text, maxsplit=1)[0]
+
     lines: list[str] = []
     for raw in text.splitlines():
-        line = raw.strip().strip("`").strip()
-        if not line:
+        line = raw.rstrip()
+        stripped = line.strip().strip("`").strip()
+        if not stripped:
+            lines.append("")
             continue
-        line = re.sub(r"^(提交说明|提交信息|commit message)\s*[:：]\s*", "", line, flags=re.I)
-        if not line:
-            continue
-        lines.append(line)
-        if len(lines) >= 6:
-            break
+        stripped = re.sub(r"^#{1,6}\s*", "", stripped)
+        stripped = re.sub(r"^(提交说明|提交信息|commit message)\s*[:：]\s*", "", stripped, flags=re.I)
+        stripped = stripped.strip().strip("`").strip()
+        if stripped:
+            lines.append(stripped)
+
+    while lines and not lines[0]:
+        lines.pop(0)
+    while lines and not lines[-1]:
+        lines.pop()
     if not lines:
         return ""
-    # Keep the subject short and at most three bullets after a blank line.
-    subject = lines[0][:60].rstrip()
-    rest = [x for x in lines[1:] if x][:3]
-    message = subject + ("\n\n" + "\n".join(rest) if rest else "")
-    return message[:600].rstrip()
+
+    subject = re.sub(r"^[-*+]\s+", "", lines[0]).strip().strip("\"'“”").strip()[:72].rstrip()
+    if not subject:
+        return ""
+
+    body: list[str] = []
+    for line in lines[1:]:
+        if not line:
+            if body and body[-1] != "":
+                body.append("")
+            continue
+        body.append(line)
+    while body and not body[0]:
+        body.pop(0)
+    while body and not body[-1]:
+        body.pop()
+    body = body[:18]
+
+    message = subject + ("\n\n" + "\n".join(body) if body else "")
+    return message[:1500].rstrip()
 
 
 def _opencode_exe() -> str | None:
@@ -100,55 +157,204 @@ def _opencode_exe() -> str | None:
     return None
 
 
-def _generate_text(prompt: str) -> str:
+def _api(
+    method: str,
+    path: str,
+    body: dict | None = None,
+    *,
+    timeout: int = API_TIMEOUT,
+) -> dict:
     exe = _opencode_exe()
     if not exe:
         raise CommitMessageError("没有找到 opencode 命令，无法调用 Agent 生成提交日志")
-    body = json.dumps({
-        "prompt": prompt,
-        "model": {"providerID": MODEL_PROVIDER, "id": MODEL_ID},
-    }, ensure_ascii=False)
-    last_error = "Agent 生成失败"
-    for _attempt in range(2):
+    cmd = [exe, "api", method, path]
+    if body is not None:
+        cmd += ["-d", json.dumps(body, ensure_ascii=False)]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(Path.home()),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise CommitMessageError("Agent 生成超时，请重试", "commit_message_timeout") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise CommitMessageError("Agent 生成失败：" + (detail[-300:] or f"退出码 {proc.returncode}"))
+    if not (proc.stdout or "").strip():
+        return {}
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise CommitMessageError("Agent 返回格式无法解析") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _recent_session(repo: Path) -> dict | None:
+    query = urllib.parse.urlencode({
+        "limit": "50",
+        "order": "desc",
+        "archived": "false",
+    })
+    try:
+        data = _api("GET", f"/api/session?{query}")
+    except CommitMessageError:
+        return None
+    repo_path = repo.resolve()
+    for session in data.get("data") or []:
+        if not isinstance(session, dict):
+            continue
+        title = (session.get("title") or "").strip()
+        if title.startswith(SESSION_TITLE_PREFIX):
+            continue
+        if session.get("parentID"):
+            continue
+        if not session.get("agent"):
+            continue
+        times = session.get("time") or {}
+        if not times.get("idle") or (times.get("busy") or 0) > times.get("idle"):
+            continue
+        if session.get("outcome") not in ("succeeded", "interrupted"):
+            continue
+        location = (session.get("location") or {}).get("directory") or ""
+        if not location:
+            continue
         try:
-            proc = subprocess.run(
-                [exe, "api", "POST", "/api/experimental/generate/text", "-d", body],
-                cwd=str(Path.home()),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,
-                shell=False,
-            )
-        except subprocess.TimeoutExpired:
-            last_error = "Agent 生成超时，请重试"
+            location_path = Path(location).resolve()
+        except (OSError, ValueError):
             continue
-        if proc.returncode != 0:
-            detail = (proc.stderr or proc.stdout or "").strip()
-            last_error = "Agent 生成失败：" + (detail[-300:] or f"退出码 {proc.returncode}")
+        if location_path != repo_path and not location_path.is_relative_to(repo_path):
             continue
-        try:
-            data = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            last_error = "Agent 返回格式无法解析"
-            continue
-        text = ((data.get("data") or {}).get("text") or "").strip()
-        if text:
-            return text
-        last_error = "Agent 没有返回可用的提交日志"
-    raise CommitMessageError(last_error)
+        return session
+    return None
+
+
+def _text_parts(message: dict) -> str:
+    return "\n".join(
+        part.get("text", "")
+        for part in message.get("content") or []
+        if part.get("type") == "text"
+    ).strip()
+
+
+def _session_excerpt(session: dict) -> str:
+    sid = (session.get("id") or "").strip()
+    if not sid:
+        return ""
+    try:
+        data = _api("GET", f"/api/session/{sid}/context")
+    except CommitMessageError:
+        return ""
+    messages = [m for m in data.get("data") or [] if isinstance(m, dict)]
+    users = [m.get("text", "").strip() for m in messages if m.get("type") == "user" and m.get("text")]
+    assistants = [_text_parts(m) for m in messages if m.get("type") == "assistant"]
+    assistants = [text for text in assistants if text]
+
+    chunks: list[str] = []
+    if users:
+        chunks.append("用户最初的要求：\n" + _clip(users[0], 1200))
+        if len(users) > 1:
+            chunks.append("用户最近的补充：\n" + _clip(users[-1], 900))
+    if assistants:
+        chunks.append("助手最后的说明：\n" + _clip(assistants[-1], 2800))
+    return _clip("\n\n".join(chunks), MAX_EXCERPT)
+
+
+def _delete_session(session_id: str) -> None:
+    try:
+        _api("POST", f"/api/session/{session_id}/interrupt", timeout=30)
+    except CommitMessageError:
+        pass
+    try:
+        _api("DELETE", f"/api/session/{session_id}", timeout=30)
+        return
+    except CommitMessageError:
+        pass
+    try:
+        _api("PATCH", f"/api/session/{session_id}", {"archived": True}, timeout=30)
+    except CommitMessageError:
+        pass
+
+
+def _generate_in_session(repo: Path, prompt: str, model: dict | None = None) -> str:
+    # The prompt can be tens of kilobytes; Windows caps command-line arguments
+    # at 32K characters, so the session reads it from a temp file instead.
+    prompt_path = ""
+    session_id = ""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", suffix=".md", prefix="git-web-commit-", delete=False
+        ) as handle:
+            handle.write(prompt)
+            prompt_path = handle.name
+
+        body = {
+            "title": f"{SESSION_TITLE_PREFIX} {datetime.now():%Y-%m-%d %H:%M:%S}",
+            "agent": "build",
+            "location": {"directory": str(repo)},
+            "permissions": [
+                {"action": "bash", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": "*", "effect": "deny"},
+                {"action": "write", "resource": "*", "effect": "deny"},
+                {"action": "read", "resource": "*", "effect": "allow"},
+                {"action": "external_directory", "resource": "*", "effect": "allow"},
+            ],
+        }
+        if model:
+            body["model"] = model
+        data = _api("POST", "/api/session", body)
+        session_id = ((data.get("data") or {}).get("id") or "").strip()
+        if not session_id:
+            raise CommitMessageError("Agent 没有创建会话")
+
+        instruction = (
+            "请读取这个文件：\n"
+            + prompt_path
+            + "\n按文件里的要求写提交日志。只输出提交日志本身。"
+        )
+        _api("POST", f"/api/session/{session_id}/prompt", {"text": instruction})
+        _api("POST", f"/api/experimental/session/{session_id}/wait", timeout=WAIT_TIMEOUT)
+        messages = _api(
+            "GET",
+            f"/api/session/{session_id}/message?type=assistant&limit=1&order=desc",
+        )
+        for message in messages.get("data") or []:
+            text = _text_parts(message)
+            if text:
+                return text
+        raise CommitMessageError("Agent 没有返回可用的提交日志")
+    finally:
+        if session_id:
+            _delete_session(session_id)
+        if prompt_path:
+            try:
+                os.remove(prompt_path)
+            except OSError:
+                pass
 
 
 def generate(repo: Path) -> dict:
-    prompt = build_prompt(repo)
+    stat, diff = _staged_diff(repo)
+    if not stat.strip() and not diff.strip():
+        raise ApiError(400, "nothing_staged", "先暂存文件再生成提交日志")
     if not _LOCK.acquire(blocking=False):
         raise CommitMessageError("上一条提交日志还在生成，请稍后再试", "commit_message_busy")
     try:
-        raw = _generate_text(prompt)
+        session = _recent_session(repo)
+        excerpt = _session_excerpt(session) if session else ""
+        prompt = _compose_prompt(repo, stat, diff, excerpt)
+        model = session.get("model") if session else None
+        raw = _generate_in_session(repo, prompt, model if isinstance(model, dict) else None)
+        if "## 已暂存 diff" in raw or "## 本仓库最近的提交" in raw:
+            raise CommitMessageError("Agent 返回了提示词而不是提交日志")
         message = clean_message(raw)
         if not message:
             raise CommitMessageError("Agent 没有返回可用的提交日志")
-        return {"message": message, "source": "agent"}
+        return {"message": message, "source": "session"}
     finally:
         _LOCK.release()

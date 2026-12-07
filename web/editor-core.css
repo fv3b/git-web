@@ -45,17 +45,30 @@
 .copybar { flex: none; display: flex; align-items: center; gap: 12px; padding: 3px 10px; background: #f1f5f9; border-bottom: 1px solid var(--line, #e5e7eb); font-size: 11px; color: var(--muted, #6b7280); }
 body.with-copybar .main { height: calc(100vh - 28px); }
 
-/* Dark theme (archive only; git-web frames stay light). */
+/* Dark theme: applied by the archive review editor and by git-web frames.
+   git-web frames use the same surface as a Git-management hunk card (#18212b)
+   instead of the darker page background. */
 html[data-theme="dark"] #editor .cm-editor { color: var(--ink, #e5e7eb); }
 html[data-theme="dark"] #editor .cm-scroller { background: var(--bg, #0f1419); }
-html[data-theme="dark"] #editor .cm-gutters { background: #111a24; color: #64748b; border-right: 1px solid var(--line, #374151); }
-html[data-theme="dark"] #editor .cm-gutterElement { color: #64748b; }
+html[data-theme="dark"] #editor .cm-gutters { background: #111a24; color: #8b98a8; border-right: 1px solid var(--line, #374151); }
+/* git-web: editor surface matches the hunk card; gutter matches its line-number strip. */
+html[data-theme="dark"] body.git-web-frame { --bg: #18212b; }
+html[data-theme="dark"] body.git-web-frame #editor .cm-gutters { background: #17202a; }
+html[data-theme="dark"] #editor .cm-gutterElement { color: #8b98a8; }
 html[data-theme="dark"] #editor .cm-cursor { border-left-color: #f8fafc; }
 html[data-theme="dark"] #editor .cm-activeLine,
 html[data-theme="dark"] #editor .cm-activeLineGutter { background: rgba(148,163,184,.08); }
 html[data-theme="dark"] #editor .cm-selectionBackground { background: rgba(96,165,250,.30) !important; }
 html[data-theme="dark"] #editor .cm-deletedText { background: rgba(248,113,113,.22); }
 html[data-theme="dark"] #editor .cm-changedText { background: rgba(74,222,128,.20); }
+
+/* git-web dark diff fills: same red/green as the hunk cards in Git management.
+   Line fills use --del-bg/.ins-bg; character fills use .frag-del/.frag-add. */
+html[data-theme="dark"] body.git-web-frame #editor .cm-changedLine,
+html[data-theme="dark"] body.git-web-frame #editor .cm-inlineChangedLine { background-color: rgba(74, 222, 128, .10); }
+html[data-theme="dark"] body.git-web-frame #editor .cm-deletedChunk { background-color: rgba(248, 113, 113, .12); }
+html[data-theme="dark"] body.git-web-frame #editor .cm-changedText { background: rgba(74, 222, 128, .28) !important; }
+html[data-theme="dark"] body.git-web-frame #editor .cm-deletedText:not(.copy-selected) { background: rgba(248, 113, 113, .32) !important; }
 html[data-theme="dark"] #editor .cm-merge-gap,
 html[data-theme="dark"] #editor .cm-merge-gap input { background: #111a24; color: #94a3b8; }
 html[data-theme="dark"] .cm-gutter-revert .cm-revert-btn { color: #fbbf24; }
@@ -64,3 +77,36 @@ html[data-theme="dark"] .cm-gutter-revert .cm-stage-btn { color: #4ade80; }
 html[data-theme="dark"] .cm-gutter-revert .cm-stage-btn:hover { background: rgba(74,222,128,.15); color: #86efac; }
 html[data-theme="dark"] .cm-gutter-revert .cm-unstage-btn { color: #9ca3af; }
 html[data-theme="dark"] .cm-gutter-revert .cm-unstage-btn:hover { background: rgba(148,163,184,.15); color: #e5e7eb; }
+html[data-theme="dark"] .copybar { background: #131c26; border-bottom-color: #374151; }
+
+/* CodeMirror's bundled defaultHighlightStyle is tuned for a white page.
+   The class names below come from that bundle; re-tint them for the dark
+   surface so keywords and syntax marks keep their contrast. */
+html[data-theme="dark"] .ͼ5 { color: #7c8a99; }
+html[data-theme="dark"] .ͼb { color: #c084fc; }
+html[data-theme="dark"] .ͼc { color: #93c5fd; }
+html[data-theme="dark"] .ͼd { color: #6ee7b7; }
+html[data-theme="dark"] .ͼe { color: #fca5a5; }
+html[data-theme="dark"] .ͼf { color: #fdba74; }
+html[data-theme="dark"] .ͼg { color: #93c5fd; }
+html[data-theme="dark"] .ͼh { color: #c4b5fd; }
+html[data-theme="dark"] .ͼi { color: #5eead4; }
+html[data-theme="dark"] .ͼj { color: #67e8f9; }
+html[data-theme="dark"] .ͼk { color: #7dd3fc; }
+html[data-theme="dark"] .ͼl { color: #93c5fd; }
+html[data-theme="dark"] .ͼm { color: #fcd34d; }
+html[data-theme="dark"] .ͼn { color: #f87171; }
+
+/* Primary buttons and on-switches keep white text on a dark-blue fill. */
+html[data-theme="dark"] .btn.primary,
+html[data-theme="dark"] .gran-switch .gran.on,
+html[data-theme="dark"] .fv.on { background: #2563eb; border-color: #2563eb; color: #fff; }
+
+/* Search panel and its controls */
+html[data-theme="dark"] .cm-panels { background: #131c26; color: var(--ink, #e5e7eb); }
+html[data-theme="dark"] .cm-panels-top { border-bottom-color: #374151; }
+html[data-theme="dark"] .cm-panels-bottom { border-top-color: #374151; }
+html[data-theme="dark"] .cm-textfield { background: #111a24; color: var(--ink, #e5e7eb); border-color: #374151; }
+html[data-theme="dark"] .cm-button { background-image: none; background-color: #1b2430; color: var(--ink, #e5e7eb); border-color: #374151; }
+html[data-theme="dark"] .cm-searchMatch { background-color: rgba(250, 204, 21, .30); }
+html[data-theme="dark"] .cm-searchMatch-selected { background-color: rgba(251, 146, 60, .40); }

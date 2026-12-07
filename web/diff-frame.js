@@ -4,6 +4,9 @@
   const host = document.getElementById("editor");
   if (!CM || !CM.EditorView) { host.textContent = "CodeMirror missing"; return; }
   let view = null;
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
+  }
   function render(oldText, newText) {
     if (view) { view.destroy(); view = null; }
     host.innerHTML = "";
@@ -40,7 +43,8 @@
   window.addEventListener("message", (ev) => {
     const msg = ev.data || {};
     if (msg.source !== "git-web-parent") return;
-    if (msg.type === "init") render(msg.oldText, msg.newText);
+    if (msg.type === "init") { applyTheme(msg.theme); render(msg.oldText, msg.newText); }
+    if (msg.type === "setTheme") applyTheme(msg.theme);
     if (msg.type === "destroy" && view) { view.destroy(); view = null; }
   });
   window.GitEditorCore.bindCopyControls(document, () => view, CM);
