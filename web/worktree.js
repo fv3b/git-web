@@ -26,7 +26,7 @@
 
   function mount(root, repo, info, initialPath) {
     const state = {
-      repo, info, files: [], tabs: [], active: null, filter: "",
+      repo, info, files: [], dirs: [], tabs: [], active: null, filter: "",
       selected: new Set(), selAnchor: null,
       mode: "changed",
       layout: readStr(LS_LAYOUT, "tree") === "flat" ? "flat" : "tree",
@@ -133,16 +133,30 @@
       return files;
     }
 
-    function buildTree(files) {
+    function visibleDirs() {
+      if (state.mode !== "all" || state.layout !== "tree") return [];
+      let dirs = state.dirs || [];
+      if (state.filter) dirs = dirs.filter((p) => p.toLowerCase().includes(state.filter));
+      return dirs;
+    }
+
+    function buildTree(files, dirs = []) {
       const rootNode = { dirs: new Map(), files: [] };
-      for (const f of files) {
-        const parts = f.path.split("/");
+      const ensureDir = (parts) => {
         let node = rootNode;
-        for (const part of parts.slice(0, -1)) {
+        for (const part of parts) {
           if (!node.dirs.has(part)) node.dirs.set(part, { dirs: new Map(), files: [] });
           node = node.dirs.get(part);
         }
-        node.files.push(f);
+        return node;
+      };
+      for (const f of files) {
+        const parts = f.path.split("/");
+        ensureDir(parts.slice(0, -1)).files.push(f);
+      }
+      for (const d of dirs) {
+        const parts = String(d).split("/").filter(Boolean);
+        if (parts.length) ensureDir(parts);
       }
       return rootNode;
     }
@@ -256,14 +270,15 @@
     function renderTree() {
       const tree = $("file-tree");
       const files = visibleFiles();
+      const dirs = visibleDirs();
       state.visibleTotal = files.length;
       const countEl = $("tree-count");
       if (countEl) {
         const changed = state.files.filter((f) => f.status && f.status !== "I").length;
         if (changed) countEl.textContent = `${changed} 个改动`;
-        else countEl.textContent = state.mode === "all" && state.files.length ? `${state.files.length} 个文件` : "";
+        else countEl.textContent = state.mode === "all" && files.length ? `${files.length} 个文件` : "";
       }
-      if (!files.length) {
+      if (!files.length && !dirs.length) {
         let msg;
         if (state.filter) msg = "没有匹配文件";
         else if (state.mode === "changed" && currentInfo().dirty) msg = "改动都在隐藏或忽略文件里；点「⋯」调整显示选项";
@@ -272,7 +287,7 @@
         return;
       }
       if (state.layout === "flat") tree.replaceChildren(renderFlat(files));
-      else tree.replaceChildren(renderNode(buildTree(files), "", 0));
+      else tree.replaceChildren(renderNode(buildTree(files, dirs), "", 0));
       if (state.mode === "all" && state.ignoredTruncated) {
         const note = document.createElement("div");
         note.className = "tree-note";
@@ -304,6 +319,18 @@
       if (changed) renderTree();
     }
 
+    function revealDir(path) {
+      const parts = String(path || "").split("/").filter(Boolean);
+      let changed = false;
+      for (let i = 1; i <= parts.length; i++) {
+        const dir = parts.slice(0, i).join("/");
+        if (!state.openDirs.has(dir) || state.closedDirs.has(dir)) changed = true;
+        state.openDirs.add(dir);
+        state.closedDirs.delete(dir);
+      }
+      if (changed) renderTree();
+    }
+
     function renderNode(node, base, depth) {
       const wrap = document.createElement("div");
       for (const [name, child] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
@@ -313,6 +340,7 @@
         const head = document.createElement("div");
         head.className = "tree-row dir-row";
         head.style.paddingLeft = `${8 + depth * 14}px`;
+        head.dataset.path = dirPath;
         const open = isOpen(dirPath);
         head.innerHTML = `<span class="twisty">${open ? "▾" : "▸"}</span><span class="fname">${esc(name)}</span>`;
         const body = document.createElement("div");
@@ -356,11 +384,8 @@
           };
           menuAt(e, [
             { label: now ? "折叠目录" : "展开目录", run: toggle },
-            { label: "在此新建文件…", run: async () => {
-              const name = await window.GitWeb.prompt("新建文件", "新文件路径（相对仓库根）：", dirPath + "/");
-              if (!name) return;
-              post("/api/file-create", { repo, path: name, text: "" }).then(() => afterFileOp().then(() => openFile(name))).catch((err) => window.GitWeb.toast(err.message, "err"));
-            } },
+            { label: "在此新建文件…", run: () => newFileIn(dirPath) },
+            { label: "在此新建文件夹…", run: () => newDirIn(dirPath) },
             { label: "查看目录历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: dirPath }) },
             { label: "打开此文件夹", run: () => openFolder(dirPath) },
             null,
@@ -385,6 +410,7 @@
         ignored: state.showIgnored ? 1 : 0,
       });
       state.files = data.files || [];
+      state.dirs = data.dirs || [];
       state.ignoredTruncated = !!data.ignored_truncated;
       renderTree();
       modeButtons();
@@ -946,6 +972,60 @@
       window.GitWeb.toast(ok ? `已删除 ${ok} 个文件` : "没有删除文件");
     }
 
+    function dirOf(path) {
+      const i = path.lastIndexOf("/");
+      return i < 0 ? "" : path.slice(0, i);
+    }
+
+    function normalizeRel(value) {
+      return String(value || "").replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+    }
+
+    async function newFileIn(dir) {
+      const raw = await window.GitWeb.prompt(
+        "新建文件", "新文件路径（相对仓库根）：", dir ? dir + "/" : "",
+      );
+      if (!raw) return;
+      const rel = normalizeRel(raw);
+      if (!rel) return;
+      try {
+        await post("/api/file-create", { repo, path: rel, text: "" });
+        await afterFileOp();
+        openFile(rel);
+      } catch (err) {
+        window.GitWeb.toast(err.message, "err");
+      }
+    }
+
+    async function newDirIn(dir) {
+      const raw = await window.GitWeb.prompt(
+        "新建文件夹", "新文件夹路径（相对仓库根）：", dir ? dir + "/" : "",
+      );
+      if (!raw) return;
+      const rel = normalizeRel(raw);
+      if (!rel) return;
+      try {
+        const res = await post("/api/dir-create", { repo, path: rel });
+        state.mode = "all";
+        if (state.layout !== "tree") {
+          state.layout = "tree";
+          writeStr(LS_LAYOUT, "tree");
+        }
+        if (state.filter && !rel.toLowerCase().includes(state.filter)) {
+          state.filter = "";
+          $("file-filter").value = "";
+        }
+        layoutUi();
+        modeButtons();
+        await refreshTree();
+        revealDir(res.path || rel);
+        window.GitWeb.refreshRepo().catch(() => {});
+        window.GitWeb.toast("已创建文件夹");
+      } catch (err) {
+        window.GitWeb.toast(err.message, "err");
+      }
+    }
+
     function fileMenu(e, f) {
       const paths = state.selected.size ? [...state.selected] : [f.path];
       if (paths.length > 1) {
@@ -962,6 +1042,8 @@
         { label: "打开", run: () => openFile(f.path) },
         { label: "查看历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: f.path }) },
         { label: "打开所在文件夹", run: () => openFolder(f.path) },
+        { label: "在同级新建文件…", run: () => newFileIn(dirOf(f.path)) },
+        { label: "在同级新建文件夹…", run: () => newDirIn(dirOf(f.path)) },
         null,
         { label: "暂存整个文件", run: () => stageMany([f.path], "stage") },
         { label: "取消暂存", run: () => stageMany([f.path], "unstage") },
@@ -991,11 +1073,7 @@
       renderTree();
     };
     $("btn-refresh-tree").onclick = () => afterFileOp();
-    $("btn-new-file").onclick = async () => {
-      const p = await window.GitWeb.prompt("新建文件", "新文件路径（相对仓库根）：", "");
-      if (!p) return;
-      post("/api/file-create", { repo, path: p, text: "" }).then(() => { afterFileOp().then(() => openFile(p)); }).catch((err) => window.GitWeb.toast(err.message, "err"));
-    };
+    $("btn-new-file").onclick = () => newFileIn("");
     $("btn-save").onclick = () => {
       const tab = state.tabs.find((t) => t.path === state.active);
       if (tab && tab.editor) tab.editor.save();
@@ -1014,6 +1092,19 @@
     window.addEventListener("storage", onStorageLayout);
     window.addEventListener("storage", onStorageSvgView);
     const treeEl = $("file-tree");
+    treeEl.addEventListener("contextmenu", (e) => {
+      if (e.target.closest(".file-row, .dir-row")) return;
+      e.preventDefault();
+      const dirEl = e.target.closest(".tree-dir");
+      const head = dirEl ? [...dirEl.children].find((x) => x.classList.contains("dir-row")) : null;
+      const dir = (head && head.dataset.path) || "";
+      menuAt(e, [
+        { label: "新建文件…", run: () => newFileIn(dir) },
+        { label: "新建文件夹…", run: () => newDirIn(dir) },
+        null,
+        { label: "刷新", run: () => afterFileOp() },
+      ]);
+    });
     treeEl.addEventListener("dragover", (e) => {
       if (state.layout !== "tree" || e.target !== treeEl) return;
       if (!e.dataTransfer.types.includes("text/plain")) return;

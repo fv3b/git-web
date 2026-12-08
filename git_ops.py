@@ -227,12 +227,66 @@ def _ignored_paths(repo: Path) -> set[str]:
 
 
 MAX_TREE_IGNORED = 2000
+MAX_TREE_DIRS = 500
 
 
 class TreeResult(list):
-    def __init__(self, rows, ignored_truncated: bool = False):
+    def __init__(self, rows, ignored_truncated: bool = False, dirs: list[str] | None = None):
         super().__init__(rows)
         self.ignored_truncated = ignored_truncated
+        self.dirs = dirs or []
+
+
+def _untracked_dirs(repo: Path, include_hidden: bool = False) -> list[str]:
+    """Directories that have no tracked files, including empty folders.
+
+    `git ls-files --others --directory` collapses a whole untracked directory
+    into one entry, so walk below each root to recover nested/empty folders.
+    """
+    try:
+        raw = run_git_text(repo, [
+            "ls-files", "--others", "--exclude-standard", "--directory", "-z",
+        ])
+    except ApiError:
+        return []
+    roots = [p.rstrip("/") for p in raw.split("\0") if p]
+    root_path = repo.resolve()
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def walk(base: Path) -> bool:
+        try:
+            base.resolve().relative_to(root_path)
+        except (OSError, ValueError):
+            return True
+        for dirpath, dirnames, _files in os.walk(base):
+            dirnames[:] = [
+                name for name in dirnames
+                if name != ".git" and (include_hidden or not name.startswith("."))
+            ]
+            path = Path(dirpath)
+            try:
+                rel = path.relative_to(repo).as_posix()
+            except ValueError:
+                continue
+            if not rel or (not include_hidden and any(p.startswith(".") for p in rel.split("/"))):
+                continue
+            if rel not in seen:
+                seen.add(rel)
+                out.append(rel)
+                if len(out) >= MAX_TREE_DIRS:
+                    return False
+        return True
+
+    for root in roots:
+        if not root:
+            continue
+        if not include_hidden and any(part.startswith(".") for part in root.split("/")):
+            continue
+        base = repo.joinpath(*root.split("/"))
+        if base.is_dir() and not walk(base):
+            break
+    return out
 
 
 def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False) -> list[dict]:
@@ -283,7 +337,7 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
             "large_text": large_text,
             "size": size,
         })
-    return TreeResult(out, ignored_truncated)
+    return TreeResult(out, ignored_truncated, _untracked_dirs(repo, include_hidden))
 
 
 def read_file(repo: Path, rel: str) -> dict:
@@ -755,6 +809,21 @@ def create_file(repo: Path, rel: str, text: str = "") -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(path, text.encode("utf-8"))
     return {"path": rel}
+
+
+def create_dir(repo: Path, rel: str) -> dict:
+    if not rel or not str(rel).strip():
+        raise ApiError(400, "path_required", "缺少文件夹路径")
+    path = resolve_file(repo, rel, must_exist=False)
+    if path.exists():
+        if path.is_dir():
+            raise ApiError(409, "dir_exists", f"文件夹已存在：{rel}")
+        raise ApiError(409, "file_exists", f"路径已存在：{rel}")
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ApiError(400, "mkdir_failed", f"创建文件夹失败：{exc}") from exc
+    return {"path": path.relative_to(repo).as_posix()}
 
 
 def delete_file(repo: Path, rel: str) -> dict:

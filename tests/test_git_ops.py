@@ -747,6 +747,29 @@ class GitOpsTests(unittest.TestCase):
             git_ops.delete_file(repo, "new.txt")
             self.assertFalse((repo / "new.txt").exists())
 
+    def test_create_dir_and_tree_lists_empty_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            res = git_ops.create_dir(repo, "work/new")
+            self.assertEqual(res["path"], "work/new")
+            self.assertTrue((repo / "work" / "new").is_dir())
+            rows = git_ops.tree(repo)
+            self.assertIn("work", rows.dirs)
+            self.assertIn("work/new", rows.dirs)
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.create_dir(repo, "work/new")
+            self.assertEqual(ctx.exception.code, "dir_exists")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.create_dir(repo, "a.txt")
+            self.assertEqual(ctx.exception.code, "file_exists")
+
+    def test_tree_hidden_empty_folder(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / ".secret").mkdir()
+            self.assertNotIn(".secret", git_ops.tree(repo).dirs)
+            self.assertIn(".secret", git_ops.tree(repo, include_hidden=True).dirs)
+
     def test_rename_tracked_uses_git_mv(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

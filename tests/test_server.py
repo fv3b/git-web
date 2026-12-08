@@ -98,6 +98,23 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
 
+    def test_dir_create_and_tree_dirs(self):
+        status, data = self.srv.request(
+            "/api/dir-create", method="POST",
+            body={"repo": str(self.repo), "path": "work/new"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["path"], "work/new")
+        self.assertTrue((self.repo / "work" / "new").is_dir())
+        status, data = self.srv.request(f"/api/tree?repo={self.q(self.repo)}")
+        self.assertEqual(status, 200)
+        self.assertIn("work/new", data["dirs"])
+        status, data = self.srv.request(
+            "/api/dir-create", method="POST",
+            body={"repo": str(self.repo), "path": "work/new"},
+        )
+        self.assertNotEqual(status, 200)
+
     def test_blob_serves_worktree_and_index(self):
         (self.repo / "img.png").write_bytes(PNG_A)
         git(self.repo, "add", "img.png")

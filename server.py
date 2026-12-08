@@ -80,6 +80,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {
             "ok": True,
             "files": files,
+            "dirs": getattr(files, "dirs", []),
             "ignored_truncated": bool(getattr(files, "ignored_truncated", False)),
         }
     if path == "/api/status" and method == "GET":
@@ -121,6 +122,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/file-create" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.create_file(repo, data.get("path"), data.get("text", ""))}
+    if path == "/api/dir-create" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.create_dir(repo, data.get("path"))}
     if path == "/api/file-delete" and method == "POST":
         repo = _repo_from(data, query)
         if not data.get("confirm"):
