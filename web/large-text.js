@@ -105,7 +105,7 @@
           offset = d.next_offset;
           line = d.next_line;
         }
-        eof = !!d.eof || loaded >= MAX_CLIENT_LINES;
+        eof = !!d.eof || !!d.limit_reached || loaded >= MAX_CLIENT_LINES;
         updateMeta(d.size, d.truncated_lines);
         if (!d.lines || !d.lines.length) {
           if (!loaded) linesEl.innerHTML = `<div class="hint pad">空文件或没有可显示的内容</div>`;
@@ -114,6 +114,7 @@
         moreEl.hidden = eof;
         moreEl.disabled = false;
         if (loaded >= MAX_CLIENT_LINES) setStatus(`已显示 ${loaded} 行，达到预览上限`);
+        else if (d.limit_reached) setStatus(`已显示 ${loaded} 行，有超长行或内容过大，已停止`);
         else if (eof) setStatus(`已显示 ${loaded} 行，已到文件末尾`);
         else setStatus(`已显示 ${loaded} 行`);
       } catch (e) {

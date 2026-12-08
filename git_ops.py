@@ -21,6 +21,8 @@ from paths import ApiError, resolve_file, run_git_bytes, run_git_text
 BINARY_PROBE = 8000
 MAX_TEXT_BYTES = 4 * 1024 * 1024
 TEXT_LINE_MAX_BYTES = 4096
+TEXT_LINE_SKIP_MAX_BYTES = 1024 * 1024
+TEXT_WINDOW_MAX_BYTES = 4 * 1024 * 1024
 TEXT_WINDOW_MAX_LINES = 5000
 TEXT_SEARCH_MAX_BYTES = 32 * 1024 * 1024
 TEXT_SEARCH_MAX_LINES = 2_000_000
@@ -298,22 +300,31 @@ def read_file(repo: Path, rel: str) -> dict:
     }
 
 
-def _read_limited_line(f) -> dict | None:
+def _read_limited_line(f, max_skip: int = TEXT_LINE_SKIP_MAX_BYTES) -> dict | None:
     """Read one line, capping a single line's bytes; skip the rest of huge lines."""
     start = f.tell()
     raw = f.readline(TEXT_LINE_MAX_BYTES)
     if not raw:
         return None
     truncated = not raw.endswith(b"\n")
+    incomplete = False
+    skipped = 0
     if truncated:
         while True:
             more = f.readline(TEXT_LINE_MAX_BYTES)
-            if not more or more.endswith(b"\n"):
+            if not more:
+                break
+            skipped += len(more)
+            if more.endswith(b"\n"):
+                break
+            if skipped >= max_skip:
+                incomplete = True
                 break
     return {
         "text": raw.decode("utf-8", errors="replace").rstrip("\r\n"),
         "offset": start,
         "truncated": truncated,
+        "incomplete": incomplete,
     }
 
 
@@ -345,6 +356,7 @@ def text_window(repo: Path, rel: str | None, offset: int = 0,
     out: list[dict] = []
     next_line = line
     truncated_lines = 0
+    limit_reached = False
     with path.open("rb") as f:
         f.seek(offset)
         for _ in range(lines):
@@ -355,6 +367,9 @@ def text_window(repo: Path, rel: str | None, offset: int = 0,
             if item["truncated"]:
                 truncated_lines += 1
             next_line += 1
+            if item["incomplete"] or f.tell() - offset > TEXT_WINDOW_MAX_BYTES:
+                limit_reached = True
+                break
         next_offset = f.tell()
     return {
         "path": rel,
@@ -364,7 +379,8 @@ def text_window(repo: Path, rel: str | None, offset: int = 0,
         "lines": out,
         "next_line": next_line,
         "next_offset": next_offset,
-        "eof": len(out) < lines,
+        "eof": len(out) < lines and not limit_reached,
+        "limit_reached": limit_reached,
         "truncated_lines": truncated_lines,
     }
 
@@ -407,6 +423,9 @@ def text_search(repo: Path, rel: str | None, q: str | None,
                 if len(results) >= max_results:
                     truncated = True
                     break
+            if item["incomplete"]:
+                truncated = True
+                break
             if scanned_bytes > TEXT_SEARCH_MAX_BYTES or line_no >= TEXT_SEARCH_MAX_LINES:
                 truncated = True
                 break

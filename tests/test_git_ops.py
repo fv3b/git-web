@@ -520,6 +520,18 @@ class GitOpsTests(unittest.TestCase):
             self.assertEqual(found["results"][0]["line"], 300)
             self.assertIn("line 299", found["results"][0]["text"])
 
+    def test_text_window_caps_runaway_line(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "min.txt").write_bytes(b"a" * (2 * 1024 * 1024) + b"\nsecond\n")
+            w = git_ops.text_window(repo, "min.txt", 0, 1, 10)
+            self.assertTrue(w["limit_reached"])
+            self.assertEqual(len(w["lines"]), 1)
+            self.assertLessEqual(len(w["lines"][0]["text"]), git_ops.TEXT_LINE_MAX_BYTES)
+            found = git_ops.text_search(repo, "min.txt", "second")
+            self.assertTrue(found["truncated"])
+            self.assertEqual(found["results"], [])
+
     def test_deleted_image_stays_binary(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
