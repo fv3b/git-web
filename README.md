@@ -23,7 +23,7 @@ powershell -File tools/git-web/start.ps1
 
 ```powershell
 python -m unittest discover -s tools/git-web/tests -v
-node --test tools/git-web/tests/graph.test.mjs
+node --test tools/git-web/tests/graph.test.mjs tools/git-web/tests/image-diff.test.mjs tools/git-web/tests/badges.test.mjs
 ```
 
 ## 胶囊
@@ -37,6 +37,7 @@ OpenCode 输入框上方的「更多」面板里：`登录自启项`、`文件�
 ## 右键 / 贮藏 / 间隔条
 
 - 有自定义菜单：仓库栏、文件树文件/目录、标签页、文件状态行、历史提交/文件、分支/标签/远程、贮藏、编辑器/diff、输入框。
+- 文件状态徽标用中文：新增、修改、删除、重命名、新文件、忽略、冲突、类型变更；不再显示 D/M/R/U 字母，鼠标悬停有解释。文件管理、文件状态、历史、贮藏、改动块头部共用同一套徽标。
 - 其余区域右键不弹浏览器原生菜单。
 - 贮藏列表在侧栏「远程」下方；创建时可勾选文件、可含未跟踪；应用/弹出/删除。
 - 文件状态三条间隔条、历史三条间隔条、文件管理/Git 管理侧栏都可拖拽，尺寸记 `localStorage`。

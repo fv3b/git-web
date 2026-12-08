@@ -235,7 +235,7 @@
         const hunks = g.hunks || [];
         parts.push(`<section class="hunk-group" data-group="${gi}">
           <div class="hunk-group-head">
-            <span class="st st-${esc(String(g.status || "m").toLowerCase())}">${esc(g.status || "M")}</span>
+            ${window.GitBadges.statusBadge(g.status || "M")}
             <span class="hunk-file" title="${esc(g.path)}">${esc(g.path)}</span>
             <span class="hunk-mode ${mode}">${MODE_LABEL[mode] || ""}</span>
             <span class="sp"></span>

@@ -366,7 +366,7 @@
         const row = document.createElement("button");
         row.className = "commit-file-row" + (state.selectedFiles.has(f.path) ? " on" : "");
         row.title = f.path;
-        row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span><span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
+        row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}<span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
         row.onclick = (e) => selectFile(f.path, e);
         row.oncontextmenu = (e) => {
           e.preventDefault();

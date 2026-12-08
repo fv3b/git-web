@@ -440,7 +440,7 @@
       for (const f of files) {
         const row = document.createElement("label");
         row.className = "stash-pick-row";
-        row.innerHTML = `<input type="checkbox" checked data-path="${esc(f.path)}"><span class="st st-${esc(String(f.status).toLowerCase())}">${esc(f.status)}</span><span class="pick-name">${esc(f.path)}</span>`;
+        row.innerHTML = `<input type="checkbox" checked data-path="${esc(f.path)}">${window.GitBadges.statusBadge(f.status)}<span class="pick-name">${esc(f.path)}</span>`;
         pick.appendChild(row);
       }
       const all = body.querySelector("#stash-all");

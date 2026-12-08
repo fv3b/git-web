@@ -122,8 +122,7 @@
     }
 
     function statusBadge(s) {
-      if (!s) return "";
-      return `<span class="st st-${s.toLowerCase()}">${esc(s)}</span>`;
+      return window.GitBadges ? window.GitBadges.statusBadge(s) : "";
     }
 
     function visibleFiles() {

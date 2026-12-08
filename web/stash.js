@@ -98,7 +98,7 @@
           const row = document.createElement("button");
           row.className = "commit-file-row";
           row.title = f.path;
-          row.innerHTML = `<span class="st st-${esc((f.status || "m").toLowerCase())}">${esc(f.status || "M")}</span><span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
+          row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}<span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
           row.onclick = () => {
             files.querySelectorAll(".commit-file-row").forEach((x) => x.classList.remove("on"));
             row.classList.add("on");

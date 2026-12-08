@@ -261,12 +261,13 @@ button { cursor: pointer; }
 .tree-row.flat-row { min-width: 0; }
 .tree-note { padding: 6px 10px; color: var(--faint); font-size: 11px; border-top: 1px dashed var(--line); margin-top: 4px; }
 .tree-dir > div.closed { display: none; }
-.st { font-size: 10px; border-radius: 7px; padding: 0 5px; border: 1px solid var(--line); color: var(--muted); line-height: 15px; }
+.st { font-size: 10px; border-radius: 7px; padding: 0 5px; border: 1px solid var(--line); color: var(--muted); line-height: 15px; white-space: nowrap; }
 .st-m { color: var(--warn); border-color: var(--warn); }
 .st-a, .st-u { color: var(--ok); border-color: var(--ok); }
 .st-d { color: var(--bad); border-color: var(--bad); }
 .st-r { color: var(--tag); border-color: var(--tag); }
 .st-c { color: var(--bad); border-color: var(--bad); }
+.st-t { color: var(--warn); border-color: var(--warn); }
 .st-bin, .st-i { color: var(--faint); }
 .st-i { border-color: var(--faint); }
 .editor-pane { grid-area: editor; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
