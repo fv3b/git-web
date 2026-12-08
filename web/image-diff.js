@@ -136,11 +136,12 @@
       (group.old_size != null && group.old_size > MAX_INLINE_BYTES)
       || (group.new_size != null && group.new_size > MAX_INLINE_BYTES)
     );
+    const saved = storedMode();
     const state = {
       group,
-      mode: "side",
-      old: { width: 0, height: 0, failed: false },
-      new: { width: 0, height: 0, failed: false },
+      mode: saved === "diff" ? "side" : saved,
+      old: { width: 0, height: 0, failed: false, failedMessage: "" },
+      new: { width: 0, height: 0, failed: false, failedMessage: "" },
       destroyed: false,
       split: 50,
       opacity: 0.5,
@@ -162,6 +163,17 @@
     const modesEl = root.querySelector(".image-diff-modes");
     const stage = root.querySelector(".image-diff-stage");
     const noteEl = root.querySelector(".image-diff-note");
+
+    function usable() {
+      return {
+        old: sides.old && !state.old.failed,
+        new: sides.new && !state.new.failed,
+        oldW: state.old.width,
+        oldH: state.old.height,
+        newW: state.new.width,
+        newH: state.new.height,
+      };
+    }
 
     function dimensionsText() {
       const old = state.old;
@@ -203,12 +215,32 @@
       metaEl.title = title.join(" → ");
     }
 
+    function updateNote() {
+      if (!sides.old && !sides.new) {
+        noteEl.textContent = "";
+        return;
+      }
+      if (state.mode === "side") {
+        noteEl.textContent = sides.old && sides.new ? "" : "只显示存在的一侧";
+        return;
+      }
+      const differ = state.old.width && state.new.width
+        && (state.old.width !== state.new.width || state.old.height !== state.new.height);
+      noteEl.textContent = differ ? "尺寸不同，按左上角对齐" : "";
+    }
+
     function paneHtml(side) {
       const isOld = side === "old";
       const label = isOld ? "旧" : "新";
       const lfs = isOld ? group.old_lfs : group.new_lfs;
       const added = group.status === "A" || group.status === "U" || group.status === "?";
       const badge = !isOld && added ? "新增" : isOld && group.status === "D" ? "删除" : "";
+      if (state[side].failed) {
+        return `<figure class="image-diff-pane ${side}">
+          <figcaption><span class="image-diff-label">${label}</span>${badge ? `<span class="image-diff-badge">${badge}</span>` : ""}</figcaption>
+          <div class="image-diff-empty">${esc(state[side].failedMessage || "无法预览")}</div>
+        </figure>`;
+      }
       if (lfs) {
         return `<figure class="image-diff-pane ${side} lfs">
           <figcaption><span class="image-diff-label">${label}</span>${badge ? `<span class="image-diff-badge">${badge}</span>` : ""}</figcaption>
@@ -225,21 +257,8 @@
       </figure>`;
     }
 
-    function paneError(side, message) {
-      const pane = stage.querySelector(`.image-diff-pane.${side}`);
-      if (!pane) return;
-      const link = pane.querySelector(".image-diff-link");
-      if (link) link.remove();
-      if (!pane.querySelector(".image-diff-empty")) {
-        const div = document.createElement("div");
-        div.className = "image-diff-empty";
-        div.textContent = message;
-        pane.appendChild(div);
-      }
-    }
-
     function loadSide(side) {
-      if (state.destroyed || !sides[side]) return;
+      if (state.destroyed || !sides[side] || state[side].failed) return;
       const img = stage.querySelector(`img[data-side="${side}"]`);
       if (!img) return;
       const url = side === "old" ? group.old_url : group.new_url;
@@ -251,15 +270,19 @@
         state[side].height = img.naturalHeight;
         if (state[side].width * state[side].height > MAX_INLINE_PIXELS) {
           state[side].failed = true;
-          paneError(side, "图片像素过大，未内嵌预览");
+          state[side].failedMessage = "图片像素过大，未内嵌预览";
+          render();
+          return;
         }
         updateMeta();
+        updateNote();
+        renderModes();
       };
       img.onerror = () => {
         if (state.destroyed) return;
         state[side].failed = true;
-        paneError(side, "浏览器无法预览这个格式");
-        updateMeta();
+        state[side].failedMessage = "浏览器无法预览这个格式";
+        render();
       };
       enqueueLoad(() => new Promise((resolve) => {
         const done = () => resolve();
@@ -277,28 +300,94 @@
       if (sides.new) panes.push(paneHtml("new"));
       if (!panes.length) {
         stage.innerHTML = `<div class="image-diff-empty">没有可预览的图片</div>`;
-        noteEl.textContent = "";
+        updateNote();
         return;
       }
       stage.innerHTML = `<div class="image-diff-side${panes.length === 1 ? " single" : ""}">${panes.join("")}</div>`;
       if (sides.old) loadSide("old");
       if (sides.new) loadSide("new");
-      noteEl.textContent = sides.old && sides.new ? "" : "只显示存在的一侧";
+      updateNote();
+    }
+
+    function overlayImage(side, extra) {
+      return `<div class="image-diff-layer ${side} ${extra || ""}">
+        <img data-side="${side}" alt="${esc(group.path)} ${side === "old" ? "旧" : "新"}" loading="lazy">
+      </div>`;
+    }
+
+    function overlayControls(mode) {
+      const value = mode === "swipe" ? Math.round(state.split) : Math.round(state.opacity * 100);
+      const label = mode === "swipe" ? "分割位置" : "透明度";
+      return `<div class="image-diff-controls">
+        <span class="image-diff-control-label">${label}</span>
+        <input type="range" min="0" max="100" step="1" value="${value}" aria-label="${label}">
+        ${sides.old ? `<a href="${esc(group.old_url)}" target="_blank" rel="noopener">旧图</a>` : ""}
+        ${sides.new ? `<a href="${esc(group.new_url)}" target="_blank" rel="noopener">新图</a>` : ""}
+      </div>`;
+    }
+
+    function wireOverlay(mode) {
+      const overlay = stage.querySelector(".image-diff-overlay");
+      const range = stage.querySelector(".image-diff-controls input[type=range]");
+      if (!overlay || !range) return;
+      const divider = overlay.querySelector(".image-diff-divider");
+      function apply(value) {
+        if (mode === "swipe") {
+          state.split = value;
+          overlay.style.setProperty("--split", `${value}%`);
+          if (divider) divider.style.left = `${value}%`;
+          range.value = String(Math.round(value));
+        } else {
+          state.opacity = value / 100;
+          overlay.style.setProperty("--opacity", String(state.opacity));
+          range.value = String(Math.round(value));
+        }
+      }
+      range.oninput = () => apply(Number(range.value));
+      if (mode !== "swipe") return;
+      function fromEvent(ev) {
+        const rect = overlay.getBoundingClientRect();
+        if (!rect.width) return;
+        apply(Math.max(0, Math.min(100, ((ev.clientX - rect.left) / rect.width) * 100)));
+      }
+      overlay.onpointerdown = (ev) => {
+        if (ev.button !== 0) return;
+        fromEvent(ev);
+        overlay.setPointerCapture(ev.pointerId);
+        overlay.onpointermove = (e) => { if (e.buttons) fromEvent(e); };
+        overlay.onpointerup = () => { overlay.onpointermove = null; overlay.onpointerup = null; };
+        overlay.onpointercancel = () => { overlay.onpointermove = null; overlay.onpointerup = null; };
+      };
+    }
+
+    function renderOverlay(mode) {
+      const newClass = mode === "swipe" ? "swipe-new" : "onion-new";
+      stage.innerHTML = `<div class="image-diff-overlay" style="--split:${state.split}%; --opacity:${state.opacity}">
+        ${overlayImage("old")}
+        ${overlayImage("new", newClass)}
+        ${mode === "swipe" ? `<div class="image-diff-divider" style="left:${state.split}%"></div>` : ""}
+      </div>${overlayControls(mode)}`;
+      loadSide("old");
+      loadSide("new");
+      wireOverlay(mode);
+      updateNote();
     }
 
     function renderModes() {
-      const modes = [{ id: "side", label: "并排" }];
-      modesEl.innerHTML = modes.map((m) =>
-        `<button type="button" class="image-diff-mode${state.mode === m.id ? " on" : ""}" data-mode="${m.id}">${m.label}</button>`
-      ).join("");
+      const modes = [
+        { id: "side", label: "并排" },
+        { id: "swipe", label: "滑动" },
+        { id: "onion", label: "叠加" },
+      ];
+      const stateObj = usable();
+      modesEl.innerHTML = modes.map((m) => {
+        const disabled = !modeEnabled(m.id, stateObj);
+        return `<button type="button" class="image-diff-mode${state.mode === m.id ? " on" : ""}" data-mode="${m.id}"${disabled ? " disabled" : ""}>${m.label}</button>`;
+      }).join("");
       modesEl.querySelectorAll("button").forEach((btn) => {
         btn.onclick = () => {
           const mode = btn.getAttribute("data-mode");
-          if (!modeEnabled(mode, {
-            old: sides.old && !state.old.failed, new: sides.new && !state.new.failed,
-            oldW: state.old.width, oldH: state.old.height,
-            newW: state.new.width, newH: state.new.height,
-          })) return;
+          if (!modeEnabled(mode, usable())) return;
           state.mode = mode;
           saveMode(mode);
           render();
@@ -307,9 +396,13 @@
     }
 
     function render() {
+      if (!modeEnabled(state.mode, usable())) state.mode = "side";
       if (state.mode === "side") renderSide();
-      renderModes();
+      else if (state.mode === "swipe") renderOverlay("swipe");
+      else if (state.mode === "onion") renderOverlay("onion");
       updateMeta();
+      renderModes();
+      updateNote();
     }
 
     function destroy() {

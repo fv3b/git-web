@@ -424,6 +424,17 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .image-diff-empty { padding: 14px; text-align: center; color: var(--faint); font-size: 11px; }
 .image-diff-foot { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-height: 16px; }
 .image-diff-note { color: var(--faint); font-size: 10.5px; }
+.image-diff-overlay { position: relative; display: grid; justify-items: start; align-items: start; padding: 8px; min-height: 120px; touch-action: none; }
+.image-diff-layer { grid-area: 1 / 1; min-width: 0; width: 100%; }
+.image-diff-layer img { max-width: 100%; max-height: calc(60vh - 40px); object-fit: contain; display: block; }
+.image-diff-layer.new.swipe-new { clip-path: inset(0 0 0 var(--split, 50%)); }
+.image-diff-layer.new.onion-new { opacity: var(--opacity, .5); }
+.image-diff-divider { position: absolute; top: 0; bottom: 0; left: var(--split, 50%); width: 1px; background: var(--accent); cursor: ew-resize; }
+.image-diff-divider::after { content: ""; position: absolute; top: 50%; left: 50%; width: 16px; height: 16px; transform: translate(-50%, -50%); border-radius: 50%; background: var(--card); border: 1px solid var(--accent); }
+.image-diff-controls { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px; }
+.image-diff-control-label { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+.image-diff-controls input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+.image-diff-controls a { color: var(--accent); font-size: 11px; }
 .hunks-scroll.no-wrap .hunk-group { width: max-content; min-width: 100%; }
 .hunks-scroll.no-wrap .hunk { width: max-content; min-width: calc(100% - 16px); }
 .hunks-scroll.no-wrap .hunk-row { width: max-content; min-width: 100%; grid-template-columns: var(--hunk-ln-w) var(--hunk-ln-w) 16px max-content; }
