@@ -408,8 +408,13 @@
       if (!width) return;
       overlay.style.width = `${width}px`;
       overlay.style.margin = "0 auto";
+      overlay.style.minHeight = "0px";
+      overlay.classList.remove("loading");
       const controls = stage.querySelector(".image-diff-controls");
-      if (controls) controls.style.width = `${width}px`;
+      if (controls) {
+        controls.style.width = `${width}px`;
+        controls.classList.remove("loading");
+      }
     }
 
     function onResize() {
@@ -423,6 +428,10 @@
         ${overlayImage("new", newClass)}
         ${mode === "swipe" ? `<div class="image-diff-divider" style="left:${state.split}%"></div>` : ""}
       </div>${overlayControls(mode)}`;
+      const overlay = stage.querySelector(".image-diff-overlay");
+      if (overlay) overlay.classList.add("loading");
+      const controls = stage.querySelector(".image-diff-controls");
+      if (controls) controls.classList.add("loading");
       loadSide("old");
       loadSide("new");
       wireOverlay(mode);
