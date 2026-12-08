@@ -34,6 +34,15 @@ class CommitMessageTests(unittest.TestCase):
     def test_clean_message_strips_subject_bullet(self):
         self.assertEqual(commit_message.clean_message("- feat: 新增入口\n"), "feat: 新增入口")
 
+    def test_clean_message_keeps_long_subject(self):
+        subject = "feat: " + "把提交、拉取、推送与搜索行合并为一行" * 10
+        self.assertEqual(commit_message.clean_message(subject), subject)
+
+    def test_clean_message_keeps_long_body(self):
+        body = "\n".join(f"- 第 {i} 条说明" for i in range(30))
+        raw = "feat: 调整历史图\n\n" + body
+        self.assertEqual(commit_message.clean_message(raw), raw)
+
     def test_clean_message_rejects_empty(self):
         self.assertEqual(commit_message.clean_message("   \n## 白话\n没有正文"), "")
 
@@ -99,6 +108,17 @@ class CommitMessageTests(unittest.TestCase):
                     mock.patch.object(commit_message, "_generate_in_session", return_value="## 本仓库最近的提交\n内容"):
                 with self.assertRaises(commit_message.CommitMessageError):
                     commit_message.generate(repo)
+
+    def test_generate_keeps_long_subject(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            (repo / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            subject = "feat：git-web 把提交、拉取、推送与搜索行合并为一行，并压缩顶部栏、历史表头与改动块工具条以给内容让位；内嵌 OpenCode 改用侧边面板打开，不再走系统浏览器"
+            with mock.patch.object(commit_message, "_recent_session", return_value=None), \
+                    mock.patch.object(commit_message, "_generate_in_session", return_value=subject + "\n"):
+                result = commit_message.generate(repo)
+        self.assertEqual(result["message"], subject)
 
     def test_session_excerpt_uses_first_and_last_user_plus_last_assistant(self):
         data = {"data": [

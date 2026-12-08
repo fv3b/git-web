@@ -118,7 +118,9 @@ def clean_message(text: str) -> str:
     if not lines:
         return ""
 
-    subject = re.sub(r"^[-*+]\s+", "", lines[0]).strip().strip("\"'“”").strip()[:72].rstrip()
+    # Keep the whole generated message. Git history can ellipsize a long subject
+    # for display, but silently cutting it here loses the model's actual text.
+    subject = re.sub(r"^[-*+]\s+", "", lines[0]).strip().strip("\"'“”").strip()
     if not subject:
         return ""
 
@@ -133,10 +135,8 @@ def clean_message(text: str) -> str:
         body.pop(0)
     while body and not body[-1]:
         body.pop()
-    body = body[:18]
-
     message = subject + ("\n\n" + "\n".join(body) if body else "")
-    return message[:1500].rstrip()
+    return message.rstrip()
 
 
 def _opencode_exe() -> str | None:

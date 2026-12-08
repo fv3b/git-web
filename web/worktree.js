@@ -397,9 +397,11 @@
         el.className = "doc-tab" + (tab.path === state.active ? " active" : "");
         el.title = tab.path;
         el.setAttribute("role", "tab");
+        el.setAttribute("aria-label", tab.path);
         el.setAttribute("aria-selected", tab.path === state.active ? "true" : "false");
         el.tabIndex = 0;
-        el.innerHTML = `<span class="tab-name">${esc(tab.path)}</span><span class="tab-dot">●</span><span class="tab-x" title="关闭">×</span>`;
+        const name = tab.path.split(/[\\/]/).pop() || tab.path;
+        el.innerHTML = `<span class="tab-name">${esc(name)}</span><span class="tab-dot">●</span><span class="tab-x" title="关闭">×</span>`;
         el.querySelector(".tab-dot").style.display = tab.dirty ? "inline" : "none";
         el.addEventListener("click", (e) => {
           if (e.target.classList.contains("tab-x")) { closeTab(tab.path); return; }
