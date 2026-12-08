@@ -294,7 +294,6 @@ button { cursor: pointer; }
 .editor-host .editor-frame { width: 100%; height: 100%; border: 0; display: block; }
 .image-tab-host { height: 100%; overflow: auto; padding: 10px; background: var(--card); }
 .image-tab-host .image-diff { background: transparent; border-top: 0; padding: 0; }
-.image-tab-host .image-diff-stage, .svg-tab-preview .image-diff-stage { max-height: none; overflow: visible; }
 .svg-tab { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .svg-tab-bar { flex: none; display: flex; gap: 4px; padding: 4px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .svg-tab-bar button { border: 1px solid var(--line); background: var(--card); color: var(--muted); border-radius: 3px; padding: 2px 9px; font-size: 11px; }
@@ -410,7 +409,7 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .image-diff-mode.on { background: var(--accent); color: #fff; }
 .image-diff-mode:disabled { opacity: .45; cursor: default; }
 .image-diff-stage {
-  max-height: 60vh; overflow: auto; border: 1px solid var(--soft-line); border-radius: 4px;
+  overflow: visible; border: 1px solid var(--soft-line); border-radius: 4px;
   background-color: var(--checker-a);
   background-image:
     linear-gradient(45deg, var(--checker-b) 25%, transparent 25%),
