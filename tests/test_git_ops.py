@@ -455,6 +455,38 @@ class GitOpsTests(unittest.TestCase):
             self.assertFalse(d["old_lfs"])
             self.assertFalse(d["new_lfs"])
 
+    def test_image_hunks_all_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            a = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            b = b"\x89PNG\r\n\x1a\n" + b"B" * 40
+            c = b"\x89PNG\r\n\x1a\n" + b"C" * 48
+            (repo / "img.png").write_bytes(a)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "img")
+            (repo / "img.png").write_bytes(b)
+            git(repo, "add", "img.png")
+            (repo / "img.png").write_bytes(c)
+            d = git_ops.file_hunks(repo, "img.png", "all")
+            self.assertEqual(d["kind"], "image")
+            self.assertTrue(d["binary"])
+            self.assertEqual(d["old_size"], len(a))
+            self.assertEqual(d["new_size"], len(c))
+
+    def test_tree_exposes_kind(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "img.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"A" * 32)
+            (repo / "icon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+            (repo / "doc.pdf").write_bytes(b"%PDF-1.4\n")
+            pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n"
+            (repo / "lfs.png").write_bytes(pointer)
+            rows = {r["path"]: r for r in git_ops.tree(repo)}
+            self.assertEqual(rows["img.png"]["kind"], "image")
+            self.assertEqual(rows["icon.svg"]["kind"], "svg")
+            self.assertEqual(rows["doc.pdf"]["kind"], "pdf")
+            self.assertEqual(rows["lfs.png"]["kind"], "lfs")
+
     def test_deleted_image_stays_binary(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

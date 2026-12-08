@@ -227,13 +227,18 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
                 continue
         size = 0
         binary = False
+        probe = b""
         if not is_ignored and path.exists() and path.is_file():
             size = path.stat().st_size
             try:
                 with path.open("rb") as f:
-                    binary = _looks_binary(f.read(BINARY_PROBE))
+                    probe = f.read(BINARY_PROBE)
+                    binary = _looks_binary(probe)
             except OSError:
                 pass
+        kind = kind_for_path(rel)
+        if _is_lfs_pointer(probe):
+            kind = "lfs"
         xy = st.get(rel)
         out.append({
             "path": rel,
@@ -241,6 +246,7 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
             "status": "I" if is_ignored else (_status_code(xy) if xy else ""),
             "ignored": is_ignored,
             "binary": binary,
+            "kind": kind,
             "size": size,
         })
     return TreeResult(out, ignored_truncated)
@@ -250,10 +256,15 @@ def read_file(repo: Path, rel: str) -> dict:
     path, data = _read_bytes(repo, rel)
     binary = _looks_binary(data) or len(data) > MAX_TEXT_BYTES
     text = None if binary else data.decode("utf-8", errors="replace")
+    kind = kind_for_path(rel)
+    if _is_lfs_pointer(data):
+        kind = "lfs"
     return {
         "path": rel,
         "text": text,
         "binary": binary,
+        "kind": kind,
+        "mime": _mime_for_kind(kind, rel),
         "size": len(data),
         "mtime_ns": path.stat().st_mtime_ns,
         "sha": _sha256_bytes(data),
@@ -451,8 +462,10 @@ def _blob_ref(repo: Path, rel: str, side: str, *,
     if bool(mode) == bool(commit_hash):
         raise ApiError(400, "bad_blob_request", "mode 和 hash 必须二选一")
     if mode:
-        if mode not in ("unstaged", "staged"):
-            raise ApiError(400, "bad_mode", "mode 只能是 unstaged 或 staged")
+        if mode not in ("unstaged", "staged", "all"):
+            raise ApiError(400, "bad_mode", "mode 只能是 unstaged/staged/all")
+        if mode == "all":
+            return ("worktree", None) if side == "new" else ("git", f"HEAD:{rel}")
         if mode == "unstaged":
             return ("worktree", None) if side == "new" else ("git", f":{rel}")
         return ("git", f"HEAD:{rel}" if side == "old" else f":{rel}")
@@ -1655,11 +1668,14 @@ def _hunk_result(rel: str, mode: str, *, kind: str | None, binary: bool,
 def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
     if not rel:
         raise ApiError(400, "path_required", "缺少文件路径")
-    if mode not in ("unstaged", "staged"):
-        raise ApiError(400, "bad_mode", "mode 只能是 unstaged 或 staged")
+    if mode not in ("unstaged", "staged", "all"):
+        raise ApiError(400, "bad_mode", "mode 只能是 unstaged/staged/all")
     path = resolve_file(repo, rel, must_exist=False)
     kind = kind_for_path(rel)
-    if mode == "unstaged":
+    if mode == "all":
+        old_spec, new_spec = f"HEAD:{rel}", None
+        old_path, new_path = None, path
+    elif mode == "unstaged":
         old_spec, new_spec = f":{rel}", None
         old_path, new_path = None, path
     else:

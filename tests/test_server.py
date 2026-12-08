@@ -116,6 +116,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body, PNG_A)
 
+    def test_blob_all_sides(self):
+        (self.repo / "img.png").write_bytes(PNG_A)
+        git(self.repo, "add", "img.png")
+        git(self.repo, "commit", "-q", "-m", "img")
+        (self.repo / "img.png").write_bytes(PNG_B)
+        git(self.repo, "add", "img.png")
+        (self.repo / "img.png").write_bytes(PNG_C)
+        base = f"/api/blob?repo={self.q(self.repo)}&path=img.png&mode=all"
+        self.assertEqual(self.srv.request_raw(base + "&side=old")[2], PNG_A)
+        self.assertEqual(self.srv.request_raw(base + "&side=new")[2], PNG_C)
+
     def test_blob_staged_sides(self):
         (self.repo / "img.png").write_bytes(PNG_A)
         git(self.repo, "add", "img.png")
