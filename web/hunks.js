@@ -30,6 +30,52 @@
     return (hunk.rows || []).filter((r) => r.type !== "equal");
   }
 
+  function formatSize(value) {
+    const bytes = Number(value);
+    if (value == null || !Number.isFinite(bytes)) return "";
+    if (bytes < 1024) return `${Math.max(0, Math.round(bytes))} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let size = bytes / 1024;
+    let unit = 0;
+    while (size >= 1024 && unit < units.length - 1) {
+      size /= 1024;
+      unit++;
+    }
+    return `${size >= 10 ? size.toFixed(0) : size.toFixed(1)} ${units[unit]}`;
+  }
+
+  function fileKind(path) {
+    const name = String(path || "").split(/[\\/]/).pop() || "";
+    const dot = name.lastIndexOf(".");
+    if (dot <= 0 || dot === name.length - 1) return "二进制";
+    return name.slice(dot + 1).toUpperCase();
+  }
+
+  function groupMeta(group) {
+    const parts = [fileKind(group.path)];
+    const oldSize = group.old_size;
+    const newSize = group.new_size;
+    if (oldSize != null && newSize != null) {
+      parts.push(oldSize === newSize
+        ? `大小 ${formatSize(newSize)}`
+        : `${formatSize(oldSize)} → ${formatSize(newSize)}`);
+    } else if (oldSize != null) {
+      parts.push(`删除 ${formatSize(oldSize)}`);
+    } else if (newSize != null) {
+      parts.push(`新增 ${formatSize(newSize)}`);
+    }
+    return parts.filter(Boolean).join(" · ");
+  }
+
+  function groupMetaTitle(group) {
+    const oldSize = group.old_size;
+    const newSize = group.new_size;
+    if (oldSize == null && newSize == null) return "";
+    const left = oldSize == null ? "无" : `${oldSize} B`;
+    const right = newSize == null ? "无" : `${newSize} B`;
+    return `${left} → ${right}`;
+  }
+
   function selectedLines(rows) {
     const oldLines = new Set();
     const newLines = new Set();
@@ -64,6 +110,7 @@
     };
     const rowsIndex = new Map();
     let hunkActions = new Map();
+    let imageByGroup = new Map();
 
     host.innerHTML = `<div class="hunks-view">
       <div class="hunks-toolbar" id="hunks-toolbar"></div>
@@ -93,8 +140,16 @@
     }
 
     function renderToolbar() {
+      const binaryCount = groups.filter((g) => g.binary).length;
+      const textCount = groups.length - binaryCount;
+      const hunkCount = groups.reduce((n, g) => n + (g.hunks || []).length, 0);
+      const summary = binaryCount
+        ? (textCount
+          ? `${groups.length} 个文件 · ${hunkCount} 处改动 · ${binaryCount} 个二进制`
+          : `${groups.length} 个文件 · 二进制`)
+        : `${groups.length} 个文件 · ${hunkCount} 处改动`;
       toolbar.innerHTML = `
-        <span class="hunks-summary">${groups.length} 个文件 · ${groups.reduce((n, g) => n + (g.hunks || []).length, 0)} 处改动</span>
+        <span class="hunks-summary">${summary}</span>
         <span class="sp"></span>
         <label class="hunk-wrap-toggle" title="所有改动块共用这个设置">
           <input type="checkbox" id="hunks-wrap"${state.wrap ? " checked" : ""}> 自动换行
@@ -158,10 +213,32 @@
             <span class="sp"></span>
             ${g.binary ? "" : `<span class="hint">${hunks.length} 处</span>`}
           </div>`);
-        if (g.binary) {
-          parts.push(`<div class="hunk-empty hint pad-sm">二进制文件，无法显示文本差异</div>`);
+        if (g.kind === "image") {
+          parts.push(`<div class="image-diff-host" data-image-group="${gi}"></div>`);
+        } else if (g.kind === "pdf") {
+          const meta = groupMeta(g);
+          parts.push(`<div class="hunk-empty hint pad-sm">
+            <div>PDF 文件，暂不支持预览</div>
+            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
+          </div>`);
+        } else if (g.kind === "lfs") {
+          const meta = groupMeta(g);
+          parts.push(`<div class="hunk-empty hint pad-sm">
+            <div>Git LFS 文件，暂不支持预览</div>
+            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
+          </div>`);
+        } else if (g.binary) {
+          const meta = groupMeta(g);
+          parts.push(`<div class="hunk-empty hint pad-sm">
+            <div>二进制文件，无法显示文本差异</div>
+            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
+          </div>`);
         } else if (!hunks.length) {
-          parts.push(`<div class="hunk-empty hint pad-sm">没有可显示的改动</div>`);
+          const meta = groupMeta(g);
+          parts.push(`<div class="hunk-empty hint pad-sm">
+            <div>没有可显示的改动</div>
+            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
+          </div>`);
         } else {
           hunks.forEach((h, hi) => {
             const key = hunkKey(gi, hi);
@@ -188,6 +265,14 @@
         parts.push(`</section>`);
       });
       scroll.innerHTML = parts.join("");
+      imageByGroup.forEach((inst) => inst.destroy());
+      imageByGroup = new Map();
+      scroll.querySelectorAll("[data-image-group]").forEach((el) => {
+        const gi = Number(el.getAttribute("data-image-group"));
+        if (groups[gi] && window.GitImageDiff) {
+          imageByGroup.set(gi, window.GitImageDiff.mount(el, groups[gi]));
+        }
+      });
       indexRows();
       refreshActions();
       applySelection();
@@ -390,6 +475,8 @@
     render();
     return {
       destroy: () => {
+        imageByGroup.forEach((inst) => inst.destroy());
+        imageByGroup.clear();
         document.removeEventListener("mouseup", endDrag);
         window.removeEventListener(WRAP_EVENT, onWrapEvent);
         window.removeEventListener("storage", onStorage);

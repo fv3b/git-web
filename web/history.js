@@ -418,12 +418,21 @@
         const groups = await Promise.all(paths.map(async (path) => {
           const d = await get("/api/commit-hunks", { repo, hash: state.selected, path });
           const f = state.files.find((x) => x.path === path);
+          const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, hash: state.selected, side })}`;
           return {
             path,
             status: (f && f.status) || "M",
             mode: "readonly",
             binary: !!d.binary,
             hunks: d.hunks || [],
+            old_size: d.old_size,
+            new_size: d.new_size,
+            kind: d.kind,
+            mime: d.mime,
+            old_lfs: !!d.old_lfs,
+            new_lfs: !!d.new_lfs,
+            old_url: blobUrl("old"),
+            new_url: blobUrl("new"),
           };
         }));
         if (token !== state.hunkToken) return;

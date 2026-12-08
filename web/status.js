@@ -282,16 +282,22 @@
           const f = findRow(item);
           if (!f) return null;
           const mode = item.section === "staged" ? "staged" : "unstaged";
-          if (f.binary) {
-            return { path: f.path, status: f.status || "M", mode: item.section === "staged" ? "unstage" : "stage", binary: true, hunks: [] };
-          }
           const d = await get("/api/hunks", { repo, path: f.path, mode });
+          const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path: f.path, mode, side })}`;
           return {
             path: f.path,
             status: f.status || "M",
             mode: item.section === "staged" ? "unstage" : "stage",
             binary: !!d.binary,
             hunks: d.hunks || [],
+            old_size: d.old_size,
+            new_size: d.new_size,
+            kind: d.kind,
+            mime: d.mime,
+            old_lfs: !!d.old_lfs,
+            new_lfs: !!d.new_lfs,
+            old_url: blobUrl("old"),
+            new_url: blobUrl("new"),
           };
         }));
         if (token !== state.hunkToken) return;
