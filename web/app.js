@@ -424,10 +424,17 @@
     repoName.onclick = openRepoFolder;
     repoPath.textContent = state.repo;
     repoPath.title = "点击打开仓库所在文件夹";
-    repoPath.onclick = openRepoFolder;
-    repoPath.onkeydown = (e) => {
-      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRepoFolder(e); }
+    if (repoPath.__openFolderHandler) {
+      repoPath.removeEventListener("click", repoPath.__openFolderHandler, true);
+    }
+    const repoClick = (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      openFolder(state.repo);
     };
+    repoPath.__openFolderHandler = repoClick;
+    repoPath.addEventListener("click", repoClick, true);
+    repoPath.oncopy = (e) => e.preventDefault();
     if (repoFolder) {
       repoFolder.title = "打开仓库所在文件夹";
       repoFolder.onclick = openRepoFolder;
