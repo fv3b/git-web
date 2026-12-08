@@ -141,14 +141,19 @@
     }
 
     function renderToolbar() {
-      const binaryCount = groups.filter((g) => g.binary).length;
-      const textCount = groups.length - binaryCount;
+      const largeCount = groups.filter((g) => g.large_text).length;
+      const binaryCount = groups.filter((g) => g.binary && !g.large_text).length;
       const hunkCount = groups.reduce((n, g) => n + (g.hunks || []).length, 0);
-      const summary = binaryCount
-        ? (textCount
-          ? `${groups.length} 个文件 · ${hunkCount} 处改动 · ${binaryCount} 个二进制`
-          : `${groups.length} 个文件 · 二进制`)
-        : `${groups.length} 个文件 · ${hunkCount} 处改动`;
+      let summary;
+      if (binaryCount || largeCount) {
+        const parts = [`${groups.length} 个文件`];
+        if (hunkCount) parts.push(`${hunkCount} 处改动`);
+        if (largeCount) parts.push(`${largeCount} 个大文本`);
+        if (binaryCount) parts.push(`${binaryCount} 个二进制`);
+        summary = parts.join(" · ");
+      } else {
+        summary = `${groups.length} 个文件 · ${hunkCount} 处改动`;
+      }
       toolbar.innerHTML = `
         <span class="hunks-summary">${summary}</span>
         <span class="sp"></span>
@@ -237,7 +242,15 @@
             ${g.kind === "svg" ? `<button class="link-btn hunk-svg-toggle" data-svg-toggle="${gi}">预览</button>` : ""}
             ${g.binary ? "" : `<span class="hint">${hunks.length} 处</span>`}
           </div>`);
-        if (g.kind === "image" || g.kind === "pdf" || g.kind === "lfs") {
+        if (g.large_text) {
+          const s = g.diff_summary;
+          const delta = s && Number.isFinite(s.additions) && Number.isFinite(s.deletions)
+            ? `+${s.additions} / −${s.deletions}` : "";
+          parts.push(`<div class="hunk-empty hint pad-sm">
+            <div>文本文件过大，未做逐行 diff</div>
+            ${delta ? `<div class="hunk-file-meta">${esc(delta)}</div>` : ""}
+          </div>`);
+        } else if (g.kind === "image" || g.kind === "pdf" || g.kind === "lfs") {
           parts.push(`<div class="image-diff-host" data-image-group="${gi}"></div>`);
         } else if (g.binary) {
           const meta = groupMeta(g);

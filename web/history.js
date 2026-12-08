@@ -431,6 +431,8 @@
             mime: d.mime,
             old_lfs: !!d.old_lfs,
             new_lfs: !!d.new_lfs,
+            large_text: !!d.large_text,
+            diff_summary: d.diff_summary || null,
             old_url: blobUrl("old"),
             new_url: blobUrl("new"),
           };

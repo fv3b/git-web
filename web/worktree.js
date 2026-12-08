@@ -467,6 +467,7 @@
     }
 
     function fileKindBadge(f) {
+      if (f.large_text) return "大文本";
       if (f.kind === "image" || f.kind === "svg") return "图片";
       if (f.kind === "pdf") return "PDF";
       if (f.kind === "lfs") return "LFS";
@@ -476,6 +477,11 @@
     function kindFor(path) {
       const f = state.files.find((x) => x.path === path);
       return (f && f.kind) || (window.GitImageDiff ? window.GitImageDiff.kindForPath(path) : null);
+    }
+
+    function largeTextFor(path) {
+      const f = state.files.find((x) => x.path === path);
+      return !!(f && f.large_text);
     }
 
     function mountTextEditor(host, path, tab) {
@@ -549,6 +555,13 @@
       return mountImageDiff(host, path, mode);
     }
 
+    function mountLargeTextTab(panel, path) {
+      const host = document.createElement("div");
+      host.className = "large-text-host";
+      panel.appendChild(host);
+      return window.GitLargeText.mount(host, repo, path);
+    }
+
     function mountSvgTab(panel, path, tab) {
       const wrap = document.createElement("div");
       wrap.className = "svg-tab";
@@ -614,7 +627,10 @@
       const kind = kindFor(path);
       const tab = { path, panel, dirty: false, editor: null, kind };
       state.tabs.splice(index == null ? state.tabs.length : index, 0, tab);
-      if (kind === "image" || kind === "pdf" || kind === "lfs") {
+      if (largeTextFor(path)) {
+        tab.kind = "large_text";
+        tab.editor = mountLargeTextTab(panel, path);
+      } else if (kind === "image" || kind === "pdf" || kind === "lfs") {
         tab.editor = mountImageTab(panel, path, state.diffView);
       } else if (kind === "svg") {
         tab.editor = mountSvgTab(panel, path, tab);
