@@ -162,9 +162,10 @@
       row.draggable = state.layout === "tree";
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
+      const kindBadge = fileKindBadge(f);
       row.innerHTML = flat
-        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`
-        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${f.binary ? '<span class="st st-bin">二进制</span>' : ""}`;
+        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}`
+        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}`;
       row.onclick = (e) => {
         const additive = e.ctrlKey || e.metaKey;
         const range = e.shiftKey;
@@ -465,13 +466,20 @@
       syncActiveRow();
     }
 
-    function createTab(path, index) {
-      const panel = document.createElement("div");
-      panel.className = "tab-panel";
-      host.appendChild(panel);
-      const tab = { path, panel, dirty: false, editor: null };
-      state.tabs.splice(index == null ? state.tabs.length : index, 0, tab);
-      tab.editor = window.GitEditor.mountEditor(panel, {
+    function fileKindBadge(f) {
+      if (f.kind === "image" || f.kind === "svg") return "图片";
+      if (f.kind === "pdf") return "PDF";
+      if (f.kind === "lfs") return "LFS";
+      return f.binary ? "二进制" : "";
+    }
+
+    function kindFor(path) {
+      const f = state.files.find((x) => x.path === path);
+      return (f && f.kind) || (window.GitImageDiff ? window.GitImageDiff.kindForPath(path) : null);
+    }
+
+    function mountTextEditor(host, path, tab) {
+      return window.GitEditor.mountEditor(host, {
         repo, path,
         autoReveal: () => state.autoReveal,
         onDirty: (dirty) => {
@@ -487,6 +495,123 @@
         },
         onError: (message) => window.GitWeb.toast(message, "err"),
       });
+    }
+
+    function imageGroup(d, path, mode) {
+      const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, mode, side })}`;
+      return { ...d, old_url: blobUrl("old"), new_url: blobUrl("new") };
+    }
+
+    function mountImageDiff(host, path, initialMode) {
+      let mode = initialMode === "staged" || initialMode === "unstaged" ? initialMode : "all";
+      let inst = null;
+      let token = 0;
+      async function load() {
+        const my = ++token;
+        if (inst) { inst.destroy(); inst = null; }
+        host.innerHTML = `<div class="hint pad">加载图片…</div>`;
+        try {
+          const d = await get("/api/hunks", { repo, path, mode });
+          if (my !== token) return;
+          if (!d.kind) {
+            host.innerHTML = `<div class="hint pad">这个文件需要文本编辑器</div>`;
+            return;
+          }
+          host.innerHTML = "";
+          inst = window.GitImageDiff.mount(host, imageGroup(d, path, mode));
+        } catch (e) {
+          if (my === token) host.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
+        }
+      }
+      load();
+      return {
+        setDiffView(v) {
+          const next = v === "staged" ? "staged" : v === "unstaged" ? "unstaged" : "all";
+          if (next === mode) return;
+          mode = next;
+          load();
+        },
+        setAutoReveal: () => {},
+        refresh: load,
+        save: () => {},
+        destroy() {
+          token++;
+          if (inst) { inst.destroy(); inst = null; }
+          host.innerHTML = "";
+        },
+      };
+    }
+
+    function mountImageTab(panel, path, mode) {
+      const host = document.createElement("div");
+      host.className = "image-tab-host";
+      panel.appendChild(host);
+      return mountImageDiff(host, path, mode);
+    }
+
+    function mountSvgTab(panel, path, tab) {
+      const wrap = document.createElement("div");
+      wrap.className = "svg-tab";
+      wrap.innerHTML = `<div class="svg-tab-bar">
+        <button type="button" data-view="source" class="on">源码</button>
+        <button type="button" data-view="preview">预览</button>
+      </div>
+      <div class="svg-tab-source"></div>
+      <div class="svg-tab-preview hidden"></div>`;
+      panel.appendChild(wrap);
+      const sourceHost = wrap.querySelector(".svg-tab-source");
+      const previewHost = wrap.querySelector(".svg-tab-preview");
+      const editor = mountTextEditor(sourceHost, path, tab);
+      let preview = null;
+      function setView(view) {
+        sourceHost.classList.toggle("hidden", view !== "source");
+        previewHost.classList.toggle("hidden", view !== "preview");
+        wrap.querySelectorAll("[data-view]").forEach((b) => {
+          b.classList.toggle("on", b.getAttribute("data-view") === view);
+        });
+        if (view === "preview") {
+          if (!preview) preview = mountImageDiff(previewHost, path, state.diffView);
+          else preview.setDiffView(state.diffView);
+        } else {
+          editor.refresh();
+        }
+      }
+      wrap.querySelectorAll("[data-view]").forEach((b) => {
+        b.onclick = () => setView(b.getAttribute("data-view"));
+      });
+      return {
+        setDiffView(v) {
+          editor.setDiffView(v);
+          if (preview) preview.setDiffView(v);
+        },
+        setAutoReveal(on, revealNow) { editor.setAutoReveal(on, revealNow); },
+        refresh() {
+          editor.refresh();
+          if (preview) preview.refresh();
+        },
+        save: () => editor.save(),
+        destroy() {
+          editor.destroy();
+          if (preview) preview.destroy();
+          wrap.remove();
+        },
+      };
+    }
+
+    function createTab(path, index) {
+      const panel = document.createElement("div");
+      panel.className = "tab-panel";
+      host.appendChild(panel);
+      const kind = kindFor(path);
+      const tab = { path, panel, dirty: false, editor: null, kind };
+      state.tabs.splice(index == null ? state.tabs.length : index, 0, tab);
+      if (kind === "image" || kind === "pdf" || kind === "lfs") {
+        tab.editor = mountImageTab(panel, path, state.diffView);
+      } else if (kind === "svg") {
+        tab.editor = mountSvgTab(panel, path, tab);
+      } else {
+        tab.editor = mountTextEditor(panel, path, tab);
+      }
       activate(path);
       return tab;
     }

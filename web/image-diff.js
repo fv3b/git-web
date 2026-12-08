@@ -57,12 +57,49 @@
     return ext === "gif" || ext === "webp" || ext === "avif" || ext === "apng";
   }
 
+  const IMAGE_EXTS = new Set(["png", "apng", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "ico", "avif"]);
+  function kindForPath(path) {
+    const name = String(path || "").split(/[\\/]/).pop() || "";
+    const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
+    if (IMAGE_EXTS.has(ext)) return "image";
+    if (ext === "svg") return "svg";
+    if (ext === "pdf") return "pdf";
+    return null;
+  }
+
   function sideState(group) {
     const g = group || {};
     return {
       old: g.old_size != null && !g.old_lfs,
       new: g.new_size != null && !g.new_lfs,
     };
+  }
+
+  function groupSizesText(group) {
+    if (group.old_lfs && group.new_lfs) return "LFS 指针";
+    if (group.old_lfs) {
+      return group.new_size != null ? `旧 LFS 指针 · 新 ${formatSize(group.new_size)}` : "旧 LFS 指针";
+    }
+    if (group.new_lfs) {
+      return group.old_size != null ? `旧 ${formatSize(group.old_size)} · 新 LFS 指针` : "新 LFS 指针";
+    }
+    if (group.old_size != null && group.new_size != null) {
+      return group.old_size === group.new_size
+        ? `大小 ${formatSize(group.new_size)}`
+        : `${formatSize(group.old_size)} → ${formatSize(group.new_size)}`;
+    }
+    if (group.old_size != null) return `删除 ${formatSize(group.old_size)}`;
+    if (group.new_size != null) return `新增 ${formatSize(group.new_size)}`;
+    return "";
+  }
+
+  function unavailableHtml(group) {
+    const message = group.kind === "pdf" ? "PDF 文件，暂不支持预览" : "Git LFS 文件，暂不支持预览";
+    const meta = [formatKind(group), groupSizesText(group)].filter(Boolean).join(" · ");
+    return `<div class="image-diff image-diff-unavailable">
+      <div class="image-diff-empty">${esc(message)}</div>
+      <div class="image-diff-meta">${esc(meta)}</div>
+    </div>`;
   }
 
   function scaledSize(width, height, maxPixels) {
@@ -149,6 +186,10 @@
   }
 
   function mount(host, group) {
+    if (group.kind === "pdf" || group.kind === "lfs") {
+      host.innerHTML = unavailableHtml(group);
+      return { destroy: () => { host.innerHTML = ""; } };
+    }
     const sides = sideState(group);
     const oversized = (
       (group.old_size != null && group.old_size > MAX_INLINE_BYTES)
@@ -206,26 +247,8 @@
       return (sides.old || sides.new) && !oversized ? "读取尺寸…" : "";
     }
 
-    function sizesText() {
-      if (group.old_lfs && group.new_lfs) return "LFS 指针";
-      if (group.old_lfs) {
-        return group.new_size != null ? `旧 LFS 指针 · 新 ${formatSize(group.new_size)}` : "旧 LFS 指针";
-      }
-      if (group.new_lfs) {
-        return group.old_size != null ? `旧 ${formatSize(group.old_size)} · 新 LFS 指针` : "新 LFS 指针";
-      }
-      if (group.old_size != null && group.new_size != null) {
-        return group.old_size === group.new_size
-          ? `大小 ${formatSize(group.new_size)}`
-          : `${formatSize(group.old_size)} → ${formatSize(group.new_size)}`;
-      }
-      if (group.old_size != null) return `删除 ${formatSize(group.old_size)}`;
-      if (group.new_size != null) return `新增 ${formatSize(group.new_size)}`;
-      return "";
-    }
-
     function updateMeta() {
-      const parts = [formatKind(group), dimensionsText(), sizesText()].filter(Boolean);
+      const parts = [formatKind(group), dimensionsText(), groupSizesText(group)].filter(Boolean);
       metaEl.textContent = parts.join(" · ");
       const title = [];
       if (group.old_lfs) title.push("旧：LFS 指针");
@@ -667,7 +690,7 @@
 
   const api = {
     mount, formatSize, formatKind, sideState,
-    scaledSize, diffPercent, modeEnabled, isAnimatedPath, overlayWidth,
+    scaledSize, diffPercent, modeEnabled, isAnimatedPath, overlayWidth, kindForPath,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.GitImageDiff = api;

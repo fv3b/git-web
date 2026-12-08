@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { formatSize, formatKind, sideState, modeEnabled, scaledSize, diffPercent, isAnimatedPath, overlayWidth } = require("../web/image-diff.js");
+const { formatSize, formatKind, sideState, modeEnabled, scaledSize, diffPercent, isAnimatedPath, overlayWidth, kindForPath } = require("../web/image-diff.js");
 
 test("formatSize and formatKind", () => {
   assert.equal(formatSize(999), "999 B");
@@ -56,4 +56,11 @@ test("formatKind and sideState handle SVG/LFS", () => {
   assert.equal(formatKind({ kind: "lfs", path: "photo.png" }), "LFS");
   assert.deepEqual(sideState({ old_size: 130, new_size: 4, old_lfs: true }), { old: false, new: true });
   assert.deepEqual(sideState({ old_size: 130, new_size: 200, old_lfs: true, new_lfs: true }), { old: false, new: false });
+});
+
+test("kindForPath covers file-manager fallback", () => {
+  assert.equal(kindForPath("a.png"), "image");
+  assert.equal(kindForPath("a.SVG"), "svg");
+  assert.equal(kindForPath("a.pdf"), "pdf");
+  assert.equal(kindForPath("a.txt"), null);
 });

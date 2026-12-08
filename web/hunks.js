@@ -237,20 +237,8 @@
             ${g.kind === "svg" ? `<button class="link-btn hunk-svg-toggle" data-svg-toggle="${gi}">预览</button>` : ""}
             ${g.binary ? "" : `<span class="hint">${hunks.length} 处</span>`}
           </div>`);
-        if (g.kind === "image") {
+        if (g.kind === "image" || g.kind === "pdf" || g.kind === "lfs") {
           parts.push(`<div class="image-diff-host" data-image-group="${gi}"></div>`);
-        } else if (g.kind === "pdf") {
-          const meta = groupMeta(g);
-          parts.push(`<div class="hunk-empty hint pad-sm">
-            <div>PDF 文件，暂不支持预览</div>
-            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
-          </div>`);
-        } else if (g.kind === "lfs") {
-          const meta = groupMeta(g);
-          parts.push(`<div class="hunk-empty hint pad-sm">
-            <div>Git LFS 文件，暂不支持预览</div>
-            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
-          </div>`);
         } else if (g.binary) {
           const meta = groupMeta(g);
           parts.push(`<div class="hunk-empty hint pad-sm">
