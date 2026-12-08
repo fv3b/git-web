@@ -871,18 +871,10 @@ def rename_file(repo: Path, old: str, new: str) -> dict:
     if src.is_dir() and (dst == src or src in dst.parents):
         raise ApiError(400, "bad_target", "不能把目录移动到自身或子目录里")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if src.is_dir():
+    try:
         shutil.move(str(src), str(dst))
-    else:
-        try:
-            run_git_text(repo, ["ls-files", "--error-unmatch", "--", old])
-            tracked = True
-        except ApiError:
-            tracked = False
-        if tracked:
-            run_git_text(repo, ["mv", "--", old, new])
-        else:
-            shutil.move(str(src), str(dst))
+    except OSError as exc:
+        raise ApiError(400, "move_failed", f"移动失败：{exc}") from exc
     return {"old": old, "new": new}
 
 

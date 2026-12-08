@@ -773,7 +773,7 @@ class GitOpsTests(unittest.TestCase):
     def test_unstage_rename_resets_both_paths(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
-            git_ops.rename_file(repo, "a.txt", "b.txt")
+            git(repo, "mv", "a.txt", "b.txt")
             st = git_ops.status(repo)
             self.assertEqual(st["staged"][0]["status"], "R")
             self.assertEqual(st["staged"][0]["old_path"], "a.txt")
@@ -783,12 +783,29 @@ class GitOpsTests(unittest.TestCase):
             unstaged = {f["path"]: f["status"] for f in st["unstaged"]}
             self.assertEqual(unstaged, {"a.txt": "D", "b.txt": "U"})
 
-    def test_rename_tracked_uses_git_mv(self):
+    def test_rename_tracked_stays_unstaged(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.rename_file(repo, "a.txt", "b.txt")
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"], [])
+            unstaged = {f["path"]: f["status"] for f in st["unstaged"]}
+            self.assertEqual(unstaged, {"a.txt": "D", "b.txt": "U"})
+            git_ops.stage_paths(repo, ["a.txt"], "stage")
+            git_ops.stage_paths(repo, ["b.txt"], "stage")
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"][0]["status"], "R")
+            self.assertEqual(st["staged"][0]["path"], "b.txt")
+            self.assertEqual(st["staged"][0]["old_path"], "a.txt")
+
+    def test_rename_tracked_uses_filesystem_move(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
             git_ops.rename_file(repo, "a.txt", "b.txt")
             out = git(repo, "status", "--porcelain")
             self.assertIn("b.txt", out)
+            self.assertIn("a.txt", out)
+            self.assertEqual(git_ops.status(repo)["staged"], [])
             self.assertTrue((repo / "b.txt").exists())
 
     def test_path_escape_rejected(self):
