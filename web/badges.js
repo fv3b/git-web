@@ -12,7 +12,7 @@
     D: { label: "删除", title: "已删除的文件" },
     R: { label: "移动", title: "文件改名或移动到其他目录" },
     C: { label: "冲突", title: "合并冲突，需要处理" },
-    U: { label: "未加入", title: "还没加入 Git 的文件（新建或外部拷入）" },
+    U: { label: "未跟踪", title: "还没加入 Git 的文件（新建或外部拷入）" },
     I: { label: "忽略", title: "被 .gitignore 忽略的文件" },
     T: { label: "类型变更", title: "文件类型发生变化" },
   };
