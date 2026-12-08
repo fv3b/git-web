@@ -136,6 +136,13 @@ def repo_info(repo: Path) -> dict:
         remotes = [line for line in run_git_text(repo, ["remote"]).splitlines() if line.strip()]
     except ApiError:
         remotes = []
+    remote_urls = []
+    for name in remotes:
+        try:
+            url = run_git_text(repo, ["remote", "get-url", name]).strip()
+        except ApiError:
+            url = ""
+        remote_urls.append({"name": name, "url": url})
     return {
         "root": str(repo),
         "name": repo.name,
@@ -147,6 +154,7 @@ def repo_info(repo: Path) -> dict:
         "dirty": bool(st["staged"] or st["unstaged"] or st["conflicts"]),
         "dirty_count": len({e["path"] for e in st["staged"] + st["unstaged"]} | set(st["conflicts"])),
         "remotes": remotes,
+        "remote_urls": remote_urls,
         "staged_count": len(st["staged"]),
         "unstaged_count": len(st["unstaged"]),
         "conflicts": st["conflicts"],

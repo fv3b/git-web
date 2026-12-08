@@ -6,8 +6,9 @@
   const LS_HIDDEN = "git-web.showHidden";
   const LS_IGNORED = "git-web.showIgnored";
   const LS_LAYOUT = "git-web.fileLayout";
+  const LS_AUTO_REVEAL = "git-web.autoRevealChange";
 
-  function readBool(key) { try { return localStorage.getItem(key) === "1"; } catch (e) { return false; } }
+  function readBool(key, fallback) { try { const v = localStorage.getItem(key); return v == null ? !!fallback : v === "1"; } catch (e) { return !!fallback; } }
   function writeBool(key, value) { try { localStorage.setItem(key, value ? "1" : "0"); } catch (e) {} }
   function readStr(key, fallback) { try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; } }
   function writeStr(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
@@ -20,6 +21,7 @@
       layout: readStr(LS_LAYOUT, "tree") === "flat" ? "flat" : "tree",
       showHidden: readBool(LS_HIDDEN),
       showIgnored: readBool(LS_IGNORED),
+      autoReveal: readBool(LS_AUTO_REVEAL, true),
       ignoredTruncated: false,
       openDirs: new Set(), closedDirs: new Set(),
       diffView: "all", clickTimer: null, pendingPath: null,
@@ -53,6 +55,9 @@
             <span class="diff-switch" id="diff-switch">
               <button data-dv="all" class="on">全部</button><button data-dv="unstaged">未暂存</button><button data-dv="staged">暂存</button>
             </span>
+            <label class="toolbar-check" title="打开文件时自动滚动到第一处改动">
+              <input type="checkbox" id="auto-reveal"> 自动滚动到改动
+            </label>
             <button id="btn-save" class="btn small">保存</button>
           </div>
           <div id="editor-host" class="editor-host"><div class="hint pad">选择左侧文件开始编辑</div></div>
@@ -63,6 +68,11 @@
     const tabsEl = $("doc-tabs");
     const host = $("editor-host");
     const modeEl = $("file-mode");
+    const autoRevealEl = $("auto-reveal");
+    if (autoRevealEl) {
+      autoRevealEl.checked = state.autoReveal;
+      autoRevealEl.onchange = () => setAutoReveal(autoRevealEl.checked, true);
+    }
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
     const worktreeEl = root.querySelector(".worktree");
     const filePaneEl = root.querySelector(".file-pane");
@@ -426,6 +436,16 @@
       }
     }
 
+    function setAutoReveal(enabled, revealNow) {
+      state.autoReveal = !!enabled;
+      writeBool(LS_AUTO_REVEAL, state.autoReveal);
+      for (const tab of state.tabs) {
+        if (tab.editor && tab.editor.setAutoReveal) {
+          tab.editor.setAutoReveal(state.autoReveal, !!revealNow && tab.path === state.active);
+        }
+      }
+    }
+
     function activate(path) {
       state.active = path;
       state.selected.clear();
@@ -451,6 +471,7 @@
       state.tabs.splice(index == null ? state.tabs.length : index, 0, tab);
       tab.editor = window.GitEditor.mountEditor(panel, {
         repo, path,
+        autoReveal: () => state.autoReveal,
         onDirty: (dirty) => {
           tab.dirty = dirty;
           renderTabs();
@@ -517,13 +538,20 @@
       for (const tab of state.tabs.slice()) await closeTab(tab.path);
     }
 
+    function placeMenu(menu, e) {
+      const r = menu.getBoundingClientRect();
+      const x = Math.min(Math.max(4, e.clientX), Math.max(4, window.innerWidth - r.width - 8));
+      const y = Math.min(Math.max(4, e.clientY), Math.max(4, window.innerHeight - r.height - 8));
+      menu.style.left = x + "px";
+      menu.style.top = y + "px";
+    }
+
     function menuAt(e, items) {
       const old = document.querySelector(".ctx-menu");
       if (old) old.remove();
       const menu = document.createElement("div");
       menu.className = "ctx-menu";
-      menu.style.left = e.clientX + "px";
-      menu.style.top = e.clientY + "px";
+      menu.style.visibility = "hidden";
       for (const item of items) {
         if (!item) { const sep = document.createElement("div"); sep.className = "ctx-sep"; menu.appendChild(sep); continue; }
         const b = document.createElement("button");
@@ -533,6 +561,8 @@
         menu.appendChild(b);
       }
       document.body.appendChild(menu);
+      placeMenu(menu, e);
+      menu.style.visibility = "";
       setTimeout(() => document.addEventListener("click", () => menu.remove(), { once: true }), 0);
     }
 
@@ -592,10 +622,11 @@
       if (old) old.remove();
       const menu = document.createElement("div");
       menu.className = "ctx-menu filter-menu-wrap";
-      menu.style.left = e.clientX + "px";
-      menu.style.top = e.clientY + "px";
+      menu.style.visibility = "hidden";
       menu.appendChild(wrap);
       document.body.appendChild(menu);
+      placeMenu(menu, e);
+      menu.style.visibility = "";
       const onDoc = (ev) => { if (!menu.contains(ev.target)) close(); };
       const onKey = (ev) => { if (ev.key === "Escape") close(); };
       const close = () => {

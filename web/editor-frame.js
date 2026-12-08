@@ -27,6 +27,7 @@
   let composing = false;
   let readonly = false;
   let eol = "\n";
+  let autoReveal = false;
 
   function normText(t) {
     return String(t == null ? "" : t).replace(/\r+\n?/g, "\n");
@@ -198,6 +199,48 @@
     } catch (e) {}
     return null;
   }
+  function scrollToFirstChange() {
+    if (!autoReveal || !view) return;
+    try {
+      const g = CM.getChunks ? CM.getChunks(view.state) : null;
+      const chunks = (g && g.chunks) || [];
+      if (!chunks.length) return;
+      let pos = Infinity;
+      for (const c of chunks) {
+        const from = typeof c.fromB === "number" ? c.fromB : 0;
+        const to = typeof c.toB === "number" ? c.toB : from;
+        pos = Math.min(pos, from, to);
+      }
+      if (!Number.isFinite(pos)) return;
+      pos = Math.max(0, Math.min(pos, view.state.doc.length));
+      const line = view.state.doc.lineAt(pos);
+      view.dispatch({ selection: { anchor: line.from } });
+      const block = view.lineBlockAt(line.from);
+      const scroller = view.scrollDOM;
+      const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      // Slightly above the middle: the change line sits around 35% down the viewport.
+      const anchor = scroller.clientHeight * 0.35;
+      const target = block.top + block.height / 2 - anchor;
+      scroller.scrollTop = Math.max(0, Math.min(target, maxTop));
+    } catch (e) {}
+  }
+  let revealTimer = 0;
+  function scrollToFirstChangeSoon() {
+    if (!autoReveal) return;
+    if (revealTimer) { clearTimeout(revealTimer); revealTimer = 0; }
+    const run = () => {
+      scrollToFirstChange();
+      // CodeMirror may not have measured the full scroll height on the first pass
+      // (especially with the bottom reveal padding); settle it once more shortly after.
+      revealTimer = setTimeout(() => {
+        revealTimer = 0;
+        if (autoReveal) scrollToFirstChange();
+      }, 120);
+    };
+    if (window.requestAnimationFrame) requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  }
+
   function makeEditExtensions() {
     return window.GitEditorCore.extensions(CM, {
       onSave: () => { saveNow(); },
@@ -614,6 +657,7 @@
       lastGit = { head: b.head_sha || null, index: {} };
       if (b.index_sha) lastGit.index[path] = b.index_sha;
       applyDiffView();
+      if (autoReveal) scrollToFirstChangeSoon();
       if (readonly) setDiskState("", "只读");
       else { setDiskState("synced", "已同步"); startStatWatch(); }
       send("loaded", { path, binary: false });
@@ -650,10 +694,14 @@
       repo = msg.repo;
       path = msg.path;
       readonly = !!msg.readonly;
+      autoReveal = !!msg.autoReveal;
       if (msg.view && ["all", "unstaged", "staged"].includes(msg.view)) diffView = msg.view;
       load();
     } else if (msg.type === "setTheme") {
       applyTheme(msg.theme);
+    } else if (msg.type === "setAutoReveal") {
+      autoReveal = !!msg.autoReveal;
+      if (msg.revealNow) scrollToFirstChangeSoon();
     } else if (msg.type === "setDiffView") {
       setDiffView(msg.view);
     } else if (msg.type === "save") {

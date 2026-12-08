@@ -25,6 +25,7 @@
   window.GitWeb = {
     state, navigate, toast, refreshRepo, setDirty, showModal, hideModal,
     dialog, confirm: confirmDialog, prompt: promptDialog, runTaskDialog,
+    showRemoteUrls,
     setGitLocation, refreshWorktree, openInWorktree,
     getTheme, setTheme: (theme) => applyTheme(theme, { persist: true }),
   };
@@ -365,6 +366,37 @@
     if (!repo) return;
     post("/api/open-folder", { repo }).catch((err) =>
       toast("打开文件夹失败：" + err.message, "err"));
+  }
+
+  function showRemoteUrls() {
+    const list = (state.info && state.info.remote_urls) || [];
+    if (!list.length) { toast("没有配置远程", "err"); return; }
+    const body = document.createElement("div");
+    body.className = "remote-list";
+    for (const item of list) {
+      const row = document.createElement("div");
+      row.className = "remote-row";
+      const name = document.createElement("b");
+      name.className = "remote-name";
+      name.textContent = item.name;
+      const url = document.createElement("code");
+      url.className = "remote-url";
+      url.textContent = item.url || "（空地址）";
+      url.title = item.url ? "点击复制远程地址" : "";
+      if (item.url) url.onclick = () => { if (window.GitCtx) GitCtx.copy(item.url); };
+      const copy = document.createElement("button");
+      copy.className = "btn small";
+      copy.textContent = "复制";
+      copy.disabled = !item.url;
+      copy.onclick = () => { if (item.url && window.GitCtx) GitCtx.copy(item.url); };
+      row.append(name, url, copy);
+      body.appendChild(row);
+    }
+    showModal({
+      title: "远程仓库地址",
+      body,
+      actions: [{ label: "关闭", onClick: () => hideModal() }],
+    });
   }
 
   async function refreshRepo() {

@@ -4,7 +4,7 @@
   const $ = (id) => document.getElementById(id);
   const getTheme = () => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 
-  function mountEditor(host, { repo, path, readonly, view, onDirty, onState, onError }) {
+  function mountEditor(host, { repo, path, readonly, view, autoReveal, onDirty, onState, onError }) {
     const frame = document.createElement("iframe");
     frame.className = "editor-frame";
     frame.src = "/web/editor-frame.html";
@@ -21,7 +21,11 @@
       if (msg.source !== "git-web-editor") return;
       if (msg.type === "ready") {
         ready = true;
-        send("init", { repo, path, readonly: !!readonly, view: pendingDiff || view || "all", theme: getTheme() });
+        const reveal = typeof autoReveal === "function" ? !!autoReveal() : !!autoReveal;
+        send("init", {
+          repo, path, readonly: !!readonly, view: pendingDiff || view || "all",
+          theme: getTheme(), autoReveal: reveal,
+        });
       } else if (msg.type === "dirty") {
         if (onDirty) onDirty(!!msg.dirty);
       } else if (msg.type === "saved" || msg.type === "changed" || msg.type === "binary") {
@@ -55,6 +59,7 @@
     return {
       frame,
       setDiffView: (v) => { pendingDiff = v; send("setDiffView", { view: v }); },
+      setAutoReveal: (on, revealNow) => send("setAutoReveal", { autoReveal: !!on, revealNow: !!revealNow }),
       refresh: () => send("refresh"),
       save: () => send("save"),
       destroy: () => {

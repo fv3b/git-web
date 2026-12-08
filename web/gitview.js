@@ -36,7 +36,7 @@
             <div id="side-tags" class="refs-list"></div>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title"><span>远程</span><button id="remote-fetch" class="side-action" title="获取远程仓库最新状态（只抓取，不合并）">抓取</button></div>
+            <div class="git-side-title"><button id="remote-title" class="git-side-title-btn" type="button" title="查看远程仓库地址">远程</button><button id="remote-fetch" class="side-action" title="获取远程仓库最新状态（只抓取，不合并）">抓取</button></div>
             <div id="side-remotes" class="refs-list"></div>
           </div>
           <div class="git-side-section">
@@ -499,6 +499,9 @@
     $("git-pull").onclick = () => syncAction("pull");
     $("git-push").onclick = () => syncAction("push");
     $("git-stash").onclick = openStashDialog;
+    $("remote-title").onclick = () => {
+      if (window.GitWeb && window.GitWeb.showRemoteUrls) window.GitWeb.showRemoteUrls();
+    };
     $("remote-fetch").onclick = () => {
       const remotes = currentInfo().remotes || [];
       if (remotes.length) fetchRemote(remotes.includes("origin") ? "origin" : remotes[0]);

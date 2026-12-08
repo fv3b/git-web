@@ -391,6 +391,13 @@ class GitOpsTests(unittest.TestCase):
             info = git_ops.repo_info(repo)
             self.assertEqual(info["dirty_count"], 2)
 
+    def test_repo_info_remote_urls(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git(repo, "remote", "add", "origin", "https://example.com/repo.git")
+            info = git_ops.repo_info(repo)
+            self.assertEqual(info["remote_urls"], [{"name": "origin", "url": "https://example.com/repo.git"}])
+
     def test_tree_hidden_and_ignored_toggles(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

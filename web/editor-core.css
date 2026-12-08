@@ -54,6 +54,8 @@ html[data-theme="dark"] #editor .cm-gutters { background: #111a24; color: #8b98a
 /* git-web: editor surface matches the hunk card; gutter matches its line-number strip. */
 html[data-theme="dark"] body.git-web-frame { --bg: #18212b; }
 html[data-theme="dark"] body.git-web-frame #editor .cm-gutters { background: #17202a; }
+/* Leave room after the last line so a change near the end can still sit near the top. */
+body.git-web-frame #editor .cm-content { padding-bottom: 50vh; }
 html[data-theme="dark"] #editor .cm-gutterElement { color: #8b98a8; }
 html[data-theme="dark"] #editor .cm-cursor { border-left-color: #f8fafc; }
 html[data-theme="dark"] #editor .cm-activeLine,
