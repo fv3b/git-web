@@ -196,8 +196,7 @@
       const d = new Date(iso);
       if (isNaN(d.getTime())) return iso || "";
       const p = (n) => String(n).padStart(2, "0");
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
     }
 
     function loadMore() {
@@ -337,19 +336,21 @@
       try {
         const d = await get("/api/commit", { repo, hash });
         if (token !== state.selectToken || state.selected !== hash) return;
+        const body = String(d.body || "").trim();
+        const message = [String(d.subject || "").trim(), body].filter(Boolean).join("\n\n");
         meta.innerHTML = `
           <div class="commit-hash">${esc(d.hash)}</div>
           <div class="commit-line"><b>父提交</b> ${esc((d.parents || []).map((x) => x.slice(0, 7)).join(" ") || "—")}</div>
           <div class="commit-line"><b>作者</b> ${esc(d.author)} &lt;${esc(d.email)}&gt;</div>
           <div class="commit-line"><b>日期</b> ${esc(fmtDate(d.date))}</div>
           <div class="commit-line"><b>标签</b> ${refsHtml(d.refs)}</div>
-          <div class="commit-message">${esc(d.body || d.subject)}</div>`;
+          <div class="commit-message">${esc(message)}</div>`;
         meta.oncontextmenu = (e) => {
           e.preventDefault();
           if (!window.GitCtx) return;
           GitCtx.menu(e, [
             { label: "复制提交号", run: () => GitCtx.copy(d.hash) },
-            { label: "复制提交说明", run: () => GitCtx.copy(d.body || d.subject) },
+            { label: "复制提交说明", run: () => GitCtx.copy(message) },
           ]);
         };
         state.files = d.files || [];
