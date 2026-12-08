@@ -294,12 +294,20 @@
         render();
       };
       enqueueLoad(() => new Promise((resolve) => {
-        const done = () => resolve();
-        img.addEventListener("load", done, { once: true });
-        img.addEventListener("error", done, { once: true });
-        if (state.destroyed) { resolve(); return; }
+        let done = false;
+        let timer = 0;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        timer = setTimeout(finish, 10000);
+        img.addEventListener("load", finish, { once: true });
+        img.addEventListener("error", finish, { once: true });
+        if (state.destroyed) { finish(); return; }
         img.src = url;
-        if (img.complete) resolve();
+        if (img.complete) finish();
       }));
     }
 
@@ -416,8 +424,13 @@
         return { source: canvas, width: target.width, height: target.height, close: () => {} };
       })();
       try {
-        entry.source = await entry.sourcePromise;
-        return entry.source;
+        const src = await entry.sourcePromise;
+        if (state.destroyed) {
+          try { src.close(); } catch (e) {}
+          throw new Error("cancelled");
+        }
+        entry.source = src;
+        return src;
       } finally {
         entry.sourcePromise = null;
       }

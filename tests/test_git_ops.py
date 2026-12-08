@@ -517,6 +517,21 @@ class GitOpsTests(unittest.TestCase):
             self.assertTrue(d["old_lfs"])
             self.assertTrue(d["new_lfs"])
 
+    def test_both_lfs_svg_pointers_are_lfs(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            first = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n"
+            second = b"version https://git-lfs.github.com/spec/v1\noid sha256:def\nsize 13\n"
+            (repo / "icon.svg").write_bytes(first)
+            git(repo, "add", "icon.svg")
+            git(repo, "commit", "-q", "-m", "pointer")
+            (repo / "icon.svg").write_bytes(second)
+            d = git_ops.file_hunks(repo, "icon.svg", "unstaged")
+            self.assertEqual(d["kind"], "lfs")
+            self.assertTrue(d["binary"])
+            self.assertTrue(d["old_lfs"])
+            self.assertTrue(d["new_lfs"])
+
     def test_svg_hunks_remain_text(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

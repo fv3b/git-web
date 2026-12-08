@@ -1324,7 +1324,9 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
     old_spec = f"{old_parent}:{path}" if old_parent else None
     old_size = _git_blob_size(repo, old_spec) if old_spec else None
     old_lfs = _side_is_lfs(repo, old_spec, old_size)
-    if kind is None and (old_lfs or new_lfs):
+    if old_lfs and new_lfs:
+        kind = "lfs"
+    elif kind is None and (old_lfs or new_lfs):
         kind = "lfs"
     if kind in ("image", "pdf", "lfs"):
         if old_lfs and new_lfs:
@@ -1667,7 +1669,9 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
     new_size = _work_size(path) if new_spec is None else _git_blob_size(repo, new_spec)
     old_lfs = _side_is_lfs(repo, old_spec, old_size, path=old_path)
     new_lfs = _side_is_lfs(repo, new_spec, new_size, path=new_path)
-    if kind is None and (old_lfs or new_lfs):
+    if old_lfs and new_lfs:
+        kind = "lfs"
+    elif kind is None and (old_lfs or new_lfs):
         kind = "lfs"
     if kind in ("image", "pdf", "lfs"):
         if old_lfs and new_lfs:
