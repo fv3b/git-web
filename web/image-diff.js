@@ -209,6 +209,7 @@
       diffToken: 0,
       diffTimer: 0,
     };
+    let resizeObserver = null;
 
     host.innerHTML = `<div class="image-diff">
       <div class="image-diff-head">
@@ -689,10 +690,12 @@
       noteEl.textContent = "只显示类型和大小";
       modesEl.innerHTML = "";
       updateMeta();
-      return { destroy };
+      // Use a local teardown: the main destroy below closes over bindings
+      // initialized after this early return.
+      return { destroy: () => { host.innerHTML = ""; } };
     }
 
-    const resizeObserver = typeof ResizeObserver !== "undefined"
+    resizeObserver = typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(onResize)
       : null;
     if (resizeObserver) resizeObserver.observe(stage);
