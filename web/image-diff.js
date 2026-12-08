@@ -271,7 +271,7 @@
       const url = isOld ? group.old_url : group.new_url;
       return `<figure class="image-diff-pane ${side}">
         <figcaption><span class="image-diff-label">${label}</span>${badge ? `<span class="image-diff-badge">${badge}</span>` : ""}</figcaption>
-        <a class="image-diff-link" href="${esc(url)}" target="_blank" rel="noopener">
+        <a class="image-diff-link" href="${esc(url)}" target="_blank" rel="noopener" draggable="false">
           <span class="image-diff-loading">加载中…</span>
           <img data-side="${side}" alt="${esc(group.path)} ${label}" loading="lazy" draggable="false">
         </a>
