@@ -487,6 +487,39 @@ class GitOpsTests(unittest.TestCase):
             self.assertEqual(rows["doc.pdf"]["kind"], "pdf")
             self.assertEqual(rows["lfs.png"]["kind"], "lfs")
 
+    def test_large_text_window_search_and_summary(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            content = "".join(f"line {i}\n" for i in range(300))
+            (repo / "big.txt").write_text(content, encoding="utf-8")
+            git(repo, "add", "big.txt")
+            git(repo, "commit", "-q", "-m", "big text")
+            with mock.patch.object(git_ops, "MAX_TEXT_BYTES", 512):
+                with mock.patch.object(Path, "read_bytes", side_effect=AssertionError("must not read full file")):
+                    r = git_ops.read_file(repo, "big.txt")
+                self.assertTrue(r["large_text"])
+                self.assertTrue(r["binary"])
+                self.assertIsNone(r["text"])
+                self.assertIsNone(r["sha"])
+                rows = {x["path"]: x for x in git_ops.tree(repo)}
+                self.assertTrue(rows["big.txt"]["large_text"])
+
+                (repo / "big.txt").write_text(content.replace("line 1\n", "LINE ONE\n"), encoding="utf-8")
+                d = git_ops.file_hunks(repo, "big.txt", "all")
+                self.assertTrue(d["large_text"])
+                self.assertTrue(d["binary"])
+                self.assertEqual(d["hunks"], [])
+                self.assertEqual(d["diff_summary"], {"additions": 1, "deletions": 1})
+
+            w1 = git_ops.text_window(repo, "big.txt", 0, 1, 3)
+            self.assertEqual([x["n"] for x in w1["lines"]], [1, 2, 3])
+            self.assertFalse(w1["eof"])
+            w2 = git_ops.text_window(repo, "big.txt", w1["next_offset"], w1["next_line"], 2)
+            self.assertEqual([x["n"] for x in w2["lines"]], [4, 5])
+            found = git_ops.text_search(repo, "big.txt", "line 299")
+            self.assertEqual(found["results"][0]["line"], 300)
+            self.assertIn("line 299", found["results"][0]["text"])
+
     def test_deleted_image_stays_binary(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

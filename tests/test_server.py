@@ -197,6 +197,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertFalse(data["ok"])
 
+    def test_text_window_and_search(self):
+        (self.repo / "big.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        status, data = self.srv.request(
+            f"/api/text-window?repo={self.q(self.repo)}&path=big.txt&offset=0&line=1&lines=2"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([x["text"] for x in data["lines"]], ["one", "two"])
+        self.assertEqual(data["next_line"], 3)
+        status, data = self.srv.request(
+            f"/api/text-search?repo={self.q(self.repo)}&path=big.txt&q=THREE"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["results"][0]["line"], 3)
+
     def test_bad_repo(self):
         status, data = self.srv.request("/api/repo?repo=../nope")
         self.assertIn(status, (400, 404))

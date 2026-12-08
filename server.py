@@ -35,6 +35,13 @@ def _repo_from(data: dict, query: dict) -> Path:
     return resolve_repo(raw)
 
 
+def _int_query(query: dict, name: str, default: int) -> int:
+    try:
+        return int((query.get(name) or [default])[0])
+    except (TypeError, ValueError):
+        return default
+
+
 def _split_path(path: str) -> tuple[str, dict]:
     parsed = urlparse(path)
     return parsed.path, parse_qs(parsed.query, keep_blank_values=True)
@@ -79,6 +86,23 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         repo = _repo_from(data, query)
         rel = (query.get("path") or [None])[0]
         return 200, {"ok": True, **git_ops.read_file(repo, rel)}
+    if path == "/api/text-window" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.text_window(
+            repo,
+            (query.get("path") or [None])[0],
+            _int_query(query, "offset", 0),
+            _int_query(query, "line", 1),
+            _int_query(query, "lines", 2000),
+        )}
+    if path == "/api/text-search" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.text_search(
+            repo,
+            (query.get("path") or [None])[0],
+            (query.get("q") or [None])[0],
+            _int_query(query, "max_results", 200),
+        )}
     if path == "/api/save" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.save_file(repo, data.get("path"), data.get("text", ""))}

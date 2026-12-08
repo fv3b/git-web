@@ -20,6 +20,11 @@ from paths import ApiError, resolve_file, run_git_bytes, run_git_text
 
 BINARY_PROBE = 8000
 MAX_TEXT_BYTES = 4 * 1024 * 1024
+TEXT_LINE_MAX_BYTES = 4096
+TEXT_WINDOW_MAX_LINES = 5000
+TEXT_SEARCH_MAX_BYTES = 32 * 1024 * 1024
+TEXT_SEARCH_MAX_LINES = 2_000_000
+TEXT_SEARCH_MAX_RESULTS = 200
 MAX_BLOB_BYTES = 20 * 1024 * 1024
 LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
 IMAGE_EXTS = {
@@ -51,11 +56,6 @@ def _sha256_file(path: Path) -> str | None:
 
 def _looks_binary(data: bytes) -> bool:
     return b"\x00" in data[:BINARY_PROBE]
-
-
-def _read_bytes(repo: Path, rel: str) -> tuple[Path, bytes]:
-    path = resolve_file(repo, rel, must_exist=True)
-    return path, path.read_bytes()
 
 
 def _parse_status(repo: Path) -> list[dict]:
@@ -239,6 +239,7 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
         kind = kind_for_path(rel)
         if _is_lfs_pointer(probe):
             kind = "lfs"
+        large_text = bool(not binary and size > MAX_TEXT_BYTES and kind in (None, "svg"))
         xy = st.get(rel)
         out.append({
             "path": rel,
@@ -247,27 +248,177 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
             "ignored": is_ignored,
             "binary": binary,
             "kind": kind,
+            "large_text": large_text,
             "size": size,
         })
     return TreeResult(out, ignored_truncated)
 
 
 def read_file(repo: Path, rel: str) -> dict:
-    path, data = _read_bytes(repo, rel)
-    binary = _looks_binary(data) or len(data) > MAX_TEXT_BYTES
-    text = None if binary else data.decode("utf-8", errors="replace")
+    path = resolve_file(repo, rel, must_exist=True)
+    st = path.stat()
+    size = st.st_size
     kind = kind_for_path(rel)
+    if size > MAX_TEXT_BYTES:
+        try:
+            with path.open("rb") as f:
+                probe = f.read(BINARY_PROBE)
+        except OSError:
+            probe = b""
+        binary = _looks_binary(probe)
+        if _is_lfs_pointer(probe):
+            kind = "lfs"
+        large_text = (not binary) and kind in (None, "svg")
+        return {
+            "path": rel,
+            "text": None,
+            "binary": True,
+            "large_text": large_text,
+            "kind": kind,
+            "mime": _mime_for_kind(kind, rel),
+            "size": size,
+            "mtime_ns": st.st_mtime_ns,
+            "sha": None,
+        }
+    data = path.read_bytes()
+    binary = _looks_binary(data)
+    text = None if binary else data.decode("utf-8", errors="replace")
     if _is_lfs_pointer(data):
         kind = "lfs"
     return {
         "path": rel,
         "text": text,
         "binary": binary,
+        "large_text": False,
         "kind": kind,
         "mime": _mime_for_kind(kind, rel),
         "size": len(data),
-        "mtime_ns": path.stat().st_mtime_ns,
+        "mtime_ns": st.st_mtime_ns,
         "sha": _sha256_bytes(data),
+    }
+
+
+def _read_limited_line(f) -> dict | None:
+    """Read one line, capping a single line's bytes; skip the rest of huge lines."""
+    start = f.tell()
+    raw = f.readline(TEXT_LINE_MAX_BYTES)
+    if not raw:
+        return None
+    truncated = not raw.endswith(b"\n")
+    if truncated:
+        while True:
+            more = f.readline(TEXT_LINE_MAX_BYTES)
+            if not more or more.endswith(b"\n"):
+                break
+    return {
+        "text": raw.decode("utf-8", errors="replace").rstrip("\r\n"),
+        "offset": start,
+        "truncated": truncated,
+    }
+
+
+def _reject_binary_text(repo: Path, rel: str, path: Path) -> None:
+    try:
+        with path.open("rb") as f:
+            probe = f.read(BINARY_PROBE)
+    except OSError as exc:
+        raise ApiError(404, "file_not_found", "文件不存在") from exc
+    if _looks_binary(probe):
+        raise ApiError(400, "not_text", "这不是文本文件")
+
+
+def text_window(repo: Path, rel: str | None, offset: int = 0,
+                line: int = 1, lines: int = 2000) -> dict:
+    if not rel:
+        raise ApiError(400, "path_required", "缺少文件路径")
+    path = resolve_file(repo, rel, must_exist=True)
+    _reject_binary_text(repo, rel, path)
+    size = path.stat().st_size
+    try:
+        offset = int(offset)
+        line = max(1, int(line))
+        lines = max(1, min(int(lines), TEXT_WINDOW_MAX_LINES))
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "bad_window", "offset/line/lines 必须是整数") from exc
+    if offset < 0 or offset > size:
+        raise ApiError(400, "bad_window", "offset 越界")
+    out: list[dict] = []
+    next_line = line
+    truncated_lines = 0
+    with path.open("rb") as f:
+        f.seek(offset)
+        for _ in range(lines):
+            item = _read_limited_line(f)
+            if item is None:
+                break
+            out.append({"n": next_line, "text": item["text"]})
+            if item["truncated"]:
+                truncated_lines += 1
+            next_line += 1
+        next_offset = f.tell()
+    return {
+        "path": rel,
+        "size": size,
+        "start_line": line,
+        "start_offset": offset,
+        "lines": out,
+        "next_line": next_line,
+        "next_offset": next_offset,
+        "eof": len(out) < lines,
+        "truncated_lines": truncated_lines,
+    }
+
+
+def text_search(repo: Path, rel: str | None, q: str | None,
+                max_results: int = TEXT_SEARCH_MAX_RESULTS) -> dict:
+    if not rel:
+        raise ApiError(400, "path_required", "缺少文件路径")
+    query = (q or "").strip()
+    if not query:
+        raise ApiError(400, "query_required", "缺少搜索词")
+    path = resolve_file(repo, rel, must_exist=True)
+    _reject_binary_text(repo, rel, path)
+    try:
+        max_results = max(1, min(int(max_results), TEXT_SEARCH_MAX_RESULTS))
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "bad_search", "max_results 必须是整数") from exc
+    size = path.stat().st_size
+    needle = query.lower()
+    results: list[dict] = []
+    scanned_bytes = 0
+    scanned_lines = 0
+    truncated = False
+    with path.open("rb") as f:
+        line_no = 1
+        while True:
+            item = _read_limited_line(f)
+            if item is None:
+                break
+            scanned_bytes = f.tell()
+            scanned_lines = line_no
+            text = item["text"]
+            if needle in text.lower():
+                results.append({
+                    "line": line_no,
+                    "offset": item["offset"],
+                    "text": text[:300],
+                    "truncated": item["truncated"],
+                })
+                if len(results) >= max_results:
+                    truncated = True
+                    break
+            if scanned_bytes > TEXT_SEARCH_MAX_BYTES or line_no >= TEXT_SEARCH_MAX_LINES:
+                truncated = True
+                break
+            line_no += 1
+    return {
+        "path": rel,
+        "q": query,
+        "size": size,
+        "results": results,
+        "scanned_bytes": scanned_bytes,
+        "scanned_lines": scanned_lines,
+        "truncated": truncated,
     }
 
 
@@ -1364,6 +1515,7 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
                 "path": path, "old_text": None, "new_text": None, "binary": True,
                 "kind": "svg", "mime": SVG_MIME, "old_size": old_size, "new_size": new_size,
                 "old_lfs": old_lfs, "new_lfs": new_lfs,
+                "large_text": True, "diff_summary": _numstat_for_commit(repo, commit_hash, path),
             }
         old_data = None if old_lfs else _read_side_bytes(repo, old_spec, None, old_size)
         new_data = None if new_lfs else _read_side_bytes(repo, new_spec, None, new_size)
@@ -1387,6 +1539,10 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
         or _looks_binary(old_data or b"")
         or _looks_binary(new_data or b"")
     )
+    large = kind is None and (
+        (old_size is not None and old_size > MAX_TEXT_BYTES)
+        or (new_size is not None and new_size > MAX_TEXT_BYTES)
+    )
     return {
         "path": path,
         "old_text": None if binary else _decode_bytes(old_data),
@@ -1398,6 +1554,8 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
         "new_size": new_size,
         "old_lfs": old_lfs,
         "new_lfs": new_lfs,
+        "large_text": large,
+        "diff_summary": _numstat_for_commit(repo, commit_hash, path) if large else None,
     }
 
 
@@ -1650,7 +1808,8 @@ def _read_side_bytes(repo: Path, spec: str | None, path: Path | None,
 
 def _hunk_result(rel: str, mode: str, *, kind: str | None, binary: bool,
                  old_size: int | None, new_size: int | None,
-                 old_lfs: bool, new_lfs: bool, hunks: list[dict]) -> dict:
+                 old_lfs: bool, new_lfs: bool, hunks: list[dict],
+                 large_text: bool = False, diff_summary: dict | None = None) -> dict:
     return {
         "path": rel,
         "mode": mode,
@@ -1662,7 +1821,42 @@ def _hunk_result(rel: str, mode: str, *, kind: str | None, binary: bool,
         "new_size": new_size,
         "old_lfs": old_lfs,
         "new_lfs": new_lfs,
+        "large_text": large_text,
+        "diff_summary": diff_summary,
     }
+
+
+def _parse_numstat(raw: str) -> dict | None:
+    for line in raw.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            return {"additions": int(parts[0]), "deletions": int(parts[1])}
+    return None
+
+
+def _numstat_for_mode(repo: Path, rel: str, mode: str) -> dict | None:
+    try:
+        if mode == "staged":
+            raw = run_git_text(repo, ["diff", "--cached", "--numstat", "--", rel])
+        elif mode == "all":
+            raw = run_git_text(repo, ["diff", "--numstat", "HEAD", "--", rel])
+        else:
+            raw = run_git_text(repo, ["diff", "--numstat", "--", rel])
+    except ApiError:
+        return None
+    return _parse_numstat(raw)
+
+
+def _numstat_for_commit(repo: Path, commit_hash: str, rel: str) -> dict | None:
+    try:
+        parent = _commit_old_parent(repo, commit_hash, rel)
+        if parent:
+            raw = run_git_text(repo, ["diff", "--numstat", parent, commit_hash, "--", rel])
+        else:
+            raw = run_git_text(repo, ["show", "--numstat", "--format=", commit_hash, "--", rel])
+    except ApiError:
+        return None
+    return _parse_numstat(raw)
 
 
 def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
@@ -1703,6 +1897,7 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
             return _hunk_result(
                 rel, mode, kind="svg", binary=True, old_size=old_size, new_size=new_size,
                 old_lfs=old_lfs, new_lfs=new_lfs, hunks=[],
+                large_text=True, diff_summary=_numstat_for_mode(repo, rel, mode),
             )
         old_data = None if old_lfs else _read_side_bytes(repo, old_spec, old_path, old_size)
         new_data = None if new_lfs else _read_side_bytes(repo, new_spec, new_path, new_size)
@@ -1718,9 +1913,15 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
             or (new_size is not None and new_size > MAX_TEXT_BYTES)
             or _looks_binary(old_data or b"")
             or _looks_binary(new_data or b"")):
+        large = kind is None and (
+            (old_size is not None and old_size > MAX_TEXT_BYTES)
+            or (new_size is not None and new_size > MAX_TEXT_BYTES)
+        )
         return _hunk_result(
             rel, mode, kind=None, binary=True, old_size=old_size, new_size=new_size,
             old_lfs=old_lfs, new_lfs=new_lfs, hunks=[],
+            large_text=large,
+            diff_summary=_numstat_for_mode(repo, rel, mode) if large else None,
         )
     return _hunk_result(
         rel, mode, kind=None, binary=False, old_size=old_size, new_size=new_size,
@@ -1733,7 +1934,7 @@ def commit_hunks(repo: Path, commit_hash: str | None, path: str | None) -> dict:
     d = commit_diff(repo, commit_hash, path)
     meta = {
         key: d.get(key)
-        for key in ("kind", "mime", "old_size", "new_size", "old_lfs", "new_lfs")
+        for key in ("kind", "mime", "old_size", "new_size", "old_lfs", "new_lfs", "large_text", "diff_summary")
     }
     if d["binary"]:
         return {"path": path, "binary": True, "hunks": [], **meta}
