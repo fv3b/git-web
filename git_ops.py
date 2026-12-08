@@ -20,6 +20,19 @@ from paths import ApiError, resolve_file, run_git_bytes, run_git_text
 
 BINARY_PROBE = 8000
 MAX_TEXT_BYTES = 4 * 1024 * 1024
+MAX_BLOB_BYTES = 20 * 1024 * 1024
+LFS_POINTER_PREFIX = b"version https://git-lfs.github.com/spec/v1"
+IMAGE_EXTS = {
+    ".png", ".apng", ".jpg", ".jpeg", ".jfif", ".gif", ".webp", ".bmp", ".ico", ".avif",
+}
+IMAGE_MIME_BY_EXT = {
+    ".png": "image/png", ".apng": "image/png",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jfif": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".ico": "image/x-icon", ".avif": "image/avif",
+}
+SVG_MIME = "image/svg+xml"
+PDF_MIME = "application/pdf"
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -319,6 +332,163 @@ def _show(repo: Path, spec: str) -> str | None:
         return run_git_text(repo, ["show", spec])
     except ApiError:
         return None
+
+
+def _git_blob_size(repo: Path, spec: str) -> int | None:
+    """Size in bytes of a blob-ish revision such as ``HEAD:path`` or ``:path``."""
+    try:
+        raw = run_git_text(repo, ["cat-file", "-s", spec]).strip()
+        return int(raw) if raw.isdigit() else None
+    except (ApiError, ValueError):
+        return None
+
+
+def _work_size(path: Path) -> int | None:
+    try:
+        return path.stat().st_size if path.is_file() else None
+    except OSError:
+        return None
+
+
+def kind_for_path(rel: str) -> str | None:
+    ext = Path(rel).suffix.lower()
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext == ".svg":
+        return "svg"
+    if ext == ".pdf":
+        return "pdf"
+    return None
+
+
+def _looks_like_svg(data: bytes) -> bool:
+    head = data[:2048].decode("utf-8", errors="ignore").lstrip("\ufeff \t\r\n")
+    if head.startswith("<?xml"):
+        end = head.find("?>")
+        if end >= 0:
+            head = head[end + 2:].lstrip()
+    return head.startswith("<svg") or "<svg" in head[:200]
+
+
+def mime_for_data(data: bytes, rel: str) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    if data.startswith(b"\x00\x00\x01\x00"):
+        return "image/x-icon"
+    if b"ftypavif" in data[:32] or b"ftypavis" in data[:32]:
+        return "image/avif"
+    if _looks_like_svg(data):
+        return SVG_MIME
+    if data.startswith(b"%PDF-"):
+        return PDF_MIME
+    ext = Path(rel).suffix.lower()
+    return IMAGE_MIME_BY_EXT.get(ext, "application/octet-stream")
+
+
+def _is_lfs_pointer(data: bytes | None) -> bool:
+    return bool(data) and data.startswith(LFS_POINTER_PREFIX)
+
+
+def _git_blob_bytes(repo: Path, spec: str) -> bytes | None:
+    try:
+        return run_git_bytes(repo, ["cat-file", "blob", spec])
+    except ApiError:
+        return None
+
+
+def _side_is_lfs(repo: Path, spec: str | None, size: int | None,
+                 path: Path | None = None) -> bool:
+    if size is None or size > 1024:
+        return False
+    try:
+        data = path.read_bytes() if path is not None else _git_blob_bytes(repo, spec or "")
+    except OSError:
+        return False
+    return _is_lfs_pointer(data)
+
+
+def _rev_blob_id(repo: Path, spec: str) -> str | None:
+    try:
+        return run_git_text(repo, ["rev-parse", "--verify", spec]).strip() or None
+    except ApiError:
+        return None
+
+
+def _commit_parents(repo: Path, commit_hash: str) -> list[str]:
+    if not re.fullmatch(r"[0-9a-fA-F]{4,40}", commit_hash or ""):
+        raise ApiError(400, "bad_commit", "提交号格式不对")
+    raw = run_git_text(repo, ["rev-list", "--parents", "-n", "1", commit_hash])
+    return raw.split()[1:]
+
+
+def _commit_old_parent(repo: Path, commit_hash: str, rel: str) -> str | None:
+    parents = _commit_parents(repo, commit_hash)
+    if not parents:
+        return None
+    new_id = _rev_blob_id(repo, f"{commit_hash}:{rel}")
+    for parent in parents:
+        if _rev_blob_id(repo, f"{parent}:{rel}") != new_id:
+            return parent
+    return parents[0]
+
+
+def _blob_ref(repo: Path, rel: str, side: str, *,
+              mode: str | None, commit_hash: str | None) -> tuple[str, str | None]:
+    if side not in ("old", "new"):
+        raise ApiError(400, "bad_side", "side 只能是 old 或 new")
+    if bool(mode) == bool(commit_hash):
+        raise ApiError(400, "bad_blob_request", "mode 和 hash 必须二选一")
+    if mode:
+        if mode not in ("unstaged", "staged"):
+            raise ApiError(400, "bad_mode", "mode 只能是 unstaged 或 staged")
+        if mode == "unstaged":
+            return ("worktree", None) if side == "new" else ("git", f":{rel}")
+        return ("git", f"HEAD:{rel}" if side == "old" else f":{rel}")
+    parents = _commit_parents(repo, commit_hash or "")
+    if side == "new":
+        return ("git", f"{commit_hash}:{rel}")
+    old_parent = _commit_old_parent(repo, commit_hash or "", rel)
+    if not old_parent:
+        raise ApiError(404, "blob_not_found", "这个提交没有父提交")
+    return ("git", f"{old_parent}:{rel}")
+
+
+def read_blob(repo: Path, rel: str | None, side: str, *,
+              mode: str | None = None, commit_hash: str | None = None) -> tuple[bytes, str]:
+    if not rel or not str(rel).strip():
+        raise ApiError(400, "path_required", "缺少文件路径")
+    rel = str(rel).strip()
+    resolve_file(repo, rel, must_exist=False)
+    source, spec = _blob_ref(repo, rel, side, mode=mode, commit_hash=commit_hash)
+    if source == "worktree":
+        path = resolve_file(repo, rel, must_exist=True)
+        size = _work_size(path)
+        if size is None:
+            raise ApiError(404, "blob_not_found", "文件不存在")
+        if size > MAX_BLOB_BYTES:
+            raise ApiError(413, "blob_too_large", "图片超过 20 MB")
+        data = path.read_bytes()
+        return data, mime_for_data(data, rel)
+    sha = _rev_blob_id(repo, spec or "")
+    if not sha:
+        raise ApiError(404, "blob_not_found", "找不到这个文件版本")
+    size = _git_blob_size(repo, sha)
+    if size is None:
+        raise ApiError(404, "blob_not_found", "找不到这个文件版本")
+    if size > MAX_BLOB_BYTES:
+        raise ApiError(413, "blob_too_large", "图片超过 20 MB")
+    data = _git_blob_bytes(repo, sha)
+    if data is None:
+        raise ApiError(404, "blob_not_found", "找不到这个文件版本")
+    return data, mime_for_data(data, rel)
 
 
 def baselines(repo: Path, rels: list[str]) -> dict:
@@ -1146,7 +1316,9 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
         new_text = run_git_text(repo, ["show", f"{commit_hash}:{path}"])
     except ApiError:
         new_text = ""
+    new_size = _git_blob_size(repo, f"{commit_hash}:{path}")
     old_text = ""
+    old_parent = parents[1] if len(parents) > 1 else None
     if len(parents) > 1:
         old_text = None
         for parent in parents[1:]:
@@ -1156,17 +1328,22 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
                 candidate = ""
             if candidate != new_text:
                 old_text = candidate
+                old_parent = parent
                 break
             if old_text is None:
                 old_text = candidate
+                old_parent = parent
         if old_text is None:
             old_text = ""
+    old_size = _git_blob_size(repo, f"{old_parent}:{path}") if old_parent else None
     binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
     return {
         "path": path,
         "old_text": None if binary else _normalize_newlines(old_text),
         "new_text": None if binary else _normalize_newlines(new_text),
         "binary": binary,
+        "old_size": old_size,
+        "new_size": new_size,
     }
 
 
@@ -1395,13 +1572,22 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
     if mode not in ("unstaged", "staged"):
         raise ApiError(400, "bad_mode", "mode 只能是 unstaged 或 staged")
     path = resolve_file(repo, rel, must_exist=False)
+    if mode == "unstaged":
+        old_size = _git_blob_size(repo, f":{rel}")
+        new_size = _work_size(path)
+    else:
+        old_size = _git_blob_size(repo, f"HEAD:{rel}")
+        new_size = _git_blob_size(repo, f":{rel}")
     work = ""
     if path.exists() and path.is_file():
         try:
             with path.open("rb") as f:
                 raw = f.read(BINARY_PROBE + 1)
             if _looks_binary(raw):
-                return {"path": rel, "mode": mode, "binary": True, "hunks": []}
+                return {
+                    "path": rel, "mode": mode, "binary": True, "hunks": [],
+                    "old_size": old_size, "new_size": new_size,
+                }
             work = _normalize_newlines(path.read_text(encoding="utf-8", errors="replace", newline=""))
         except OSError:
             work = ""
@@ -1418,17 +1604,21 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
         "mode": mode,
         "binary": False,
         "hunks": diff_hunks(old_text, new_text),
+        "old_size": old_size,
+        "new_size": new_size,
     }
 
 
 def commit_hunks(repo: Path, commit_hash: str | None, path: str | None) -> dict:
     d = commit_diff(repo, commit_hash, path)
+    sizes = {"old_size": d.get("old_size"), "new_size": d.get("new_size")}
     if d["binary"]:
-        return {"path": path, "binary": True, "hunks": []}
+        return {"path": path, "binary": True, "hunks": [], **sizes}
     return {
         "path": path,
         "binary": False,
         "hunks": diff_hunks(d["old_text"] or "", d["new_text"] or ""),
+        **sizes,
     }
 
 

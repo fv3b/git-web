@@ -3,9 +3,16 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote
 
-from helpers import LiveServer, make_repo
+import folder_picker
+import git_ops
+from helpers import LiveServer, git, make_repo
+
+PNG_A = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+PNG_B = b"\x89PNG\r\n\x1a\n" + b"B" * 40
+PNG_C = b"\x89PNG\r\n\x1a\n" + b"C" * 48
 
 
 class ServerTests(unittest.TestCase):
@@ -91,10 +98,113 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
 
+    def test_blob_serves_worktree_and_index(self):
+        (self.repo / "img.png").write_bytes(PNG_A)
+        git(self.repo, "add", "img.png")
+        git(self.repo, "commit", "-q", "-m", "img")
+        (self.repo / "img.png").write_bytes(PNG_B)
+        status, headers, body = self.srv.request_raw(
+            f"/api/blob?repo={self.q(self.repo)}&path=img.png&mode=unstaged&side=new"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, PNG_B)
+        self.assertEqual(headers["Content-Type"], "image/png")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        status, headers, body = self.srv.request_raw(
+            f"/api/blob?repo={self.q(self.repo)}&path=img.png&mode=unstaged&side=old"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, PNG_A)
+
+    def test_blob_staged_sides(self):
+        (self.repo / "img.png").write_bytes(PNG_A)
+        git(self.repo, "add", "img.png")
+        git(self.repo, "commit", "-q", "-m", "img")
+        (self.repo / "img.png").write_bytes(PNG_B)
+        git(self.repo, "add", "img.png")
+        (self.repo / "img.png").write_bytes(PNG_C)
+        base = f"/api/blob?repo={self.q(self.repo)}&path=img.png"
+        self.assertEqual(self.srv.request_raw(base + "&mode=staged&side=old")[2], PNG_A)
+        self.assertEqual(self.srv.request_raw(base + "&mode=staged&side=new")[2], PNG_B)
+        self.assertEqual(self.srv.request_raw(base + "&mode=unstaged&side=old")[2], PNG_B)
+        self.assertEqual(self.srv.request_raw(base + "&mode=unstaged&side=new")[2], PNG_C)
+
+    def test_blob_history_sides(self):
+        (self.repo / "img.png").write_bytes(PNG_A)
+        git(self.repo, "add", "img.png")
+        git(self.repo, "commit", "-q", "-m", "one")
+        first = git(self.repo, "rev-parse", "HEAD").strip()
+        (self.repo / "img.png").write_bytes(PNG_B)
+        git(self.repo, "add", "img.png")
+        git(self.repo, "commit", "-q", "-m", "two")
+        second = git(self.repo, "rev-parse", "HEAD").strip()
+        base = f"/api/blob?repo={self.q(self.repo)}&path=img.png&hash={second}"
+        self.assertEqual(self.srv.request_raw(base + "&side=old")[2], PNG_A)
+        self.assertEqual(self.srv.request_raw(base + "&side=new")[2], PNG_B)
+
+    def test_blob_rejects_bad_path(self):
+        status, data = self.srv.request(
+            f"/api/blob?repo={self.q(self.repo)}&path=../secret.png&mode=unstaged&side=new"
+        )
+        self.assertEqual(status, 400)
+        self.assertFalse(data["ok"])
+
+    def test_blob_rejects_bad_args(self):
+        base = f"/api/blob?repo={self.q(self.repo)}&path=a.txt"
+        for extra in ("&side=old", "&mode=unstaged&hash=abc&side=old", "&hash=--help&side=new"):
+            status, data = self.srv.request(base + extra)
+            self.assertEqual(status, 400, extra)
+            self.assertFalse(data["ok"])
+
+    def test_blob_too_large(self):
+        with mock.patch.object(git_ops, "MAX_BLOB_BYTES", 8):
+            status, data = self.srv.request(
+                f"/api/blob?repo={self.q(self.repo)}&path=a.txt&mode=unstaged&side=new"
+            )
+        self.assertEqual(status, 413)
+        self.assertFalse(data["ok"])
+
+    def test_blob_svg_csp(self):
+        (self.repo / "icon.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>", encoding="utf-8")
+        git(self.repo, "add", "icon.svg")
+        git(self.repo, "commit", "-q", "-m", "svg")
+        status, headers, body = self.srv.request_raw(
+            f"/api/blob?repo={self.q(self.repo)}&path=icon.svg&mode=unstaged&side=new"
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "image/svg+xml")
+        self.assertIn("sandbox", headers["Content-Security-Policy"])
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertIn(b"<svg", body)
+
+    def test_blob_missing_side(self):
+        (self.repo / "new.png").write_bytes(PNG_A)
+        git(self.repo, "add", "new.png")
+        status, data = self.srv.request(
+            f"/api/blob?repo={self.q(self.repo)}&path=new.png&mode=staged&side=old"
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse(data["ok"])
+
     def test_bad_repo(self):
         status, data = self.srv.request("/api/repo?repo=../nope")
         self.assertIn(status, (400, 404))
         self.assertFalse(data["ok"])
+
+    def test_pick_folder(self):
+        with mock.patch.object(folder_picker, "pick_folder", return_value=str(self.repo.resolve())) as picker:
+            status, data = self.srv.request(
+                "/api/pick-folder", method="POST", body={"initial": self.td.name},
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["path"], str(self.repo.resolve()))
+        picker.assert_called_once_with(self.td.name)
+
+    def test_pick_folder_cancelled(self):
+        with mock.patch.object(folder_picker, "pick_folder", return_value=""):
+            status, data = self.srv.request("/api/pick-folder", method="POST", body={})
+        self.assertEqual(status, 200)
+        self.assertEqual(data["path"], "")
 
 
 if __name__ == "__main__":

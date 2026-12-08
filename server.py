@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import commit_message  # noqa: E402
+import folder_picker  # noqa: E402
 import git_ops  # noqa: E402
 from paths import ApiError, resolve_repo, run_git_text  # noqa: E402
 
@@ -214,6 +215,8 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/open-folder" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.open_folder(repo, data.get("path"))}
+    if path == "/api/pick-folder" and method == "POST":
+        return 200, {"ok": True, "path": folder_picker.pick_folder(data.get("initial"))}
     raise ApiError(404, "not_found", f"没有这个接口：{method} {path}")
 
 
@@ -223,12 +226,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("[git-web] " + (fmt % args) + "\n")
 
-    def _send(self, status: int, body: bytes, ctype: str = "application/json; charset=utf-8"):
+    def _send(self, status: int, body: bytes, ctype: str = "application/json; charset=utf-8", headers: dict | None = None):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -237,6 +242,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_error(self, exc: ApiError):
         self._send_json(exc.status, {"ok": False, "code": exc.code, "error": exc.message})
+
+    def _serve_blob(self, query: dict):
+        repo = _repo_from({}, query)
+        rel = (query.get("path") or [None])[0]
+        side = (query.get("side") or [None])[0]
+        mode = (query.get("mode") or [None])[0]
+        commit_hash = (query.get("hash") or [None])[0]
+        data, ctype = git_ops.read_blob(
+            repo, rel, side or "", mode=mode, commit_hash=commit_hash,
+        )
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if ctype == "image/svg+xml":
+            headers["Content-Security-Policy"] = (
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+            )
+        self._send(200, data, ctype, headers)
 
     def _serve_static(self, path: str) -> bool:
         if path == "/":
@@ -271,6 +292,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path, query = _split_path(self.path)
         try:
+            if path == "/api/blob":
+                self._serve_blob(query)
+                return
             if path.startswith("/api/"):
                 status, payload = api_dispatch("GET", path, query, {})
                 self._send_json(status, payload)
