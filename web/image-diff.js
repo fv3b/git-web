@@ -273,7 +273,7 @@
         <figcaption><span class="image-diff-label">${label}</span>${badge ? `<span class="image-diff-badge">${badge}</span>` : ""}</figcaption>
         <a class="image-diff-link" href="${esc(url)}" target="_blank" rel="noopener">
           <span class="image-diff-loading">加载中…</span>
-          <img data-side="${side}" alt="${esc(group.path)} ${label}" loading="lazy">
+          <img data-side="${side}" alt="${esc(group.path)} ${label}" loading="lazy" draggable="false">
         </a>
       </figure>`;
     }
@@ -342,7 +342,7 @@
 
     function overlayImage(side, extra) {
       return `<div class="image-diff-layer ${side} ${extra || ""}">
-        <img data-side="${side}" alt="${esc(group.path)} ${side === "old" ? "旧" : "新"}" loading="lazy">
+        <img data-side="${side}" alt="${esc(group.path)} ${side === "old" ? "旧" : "新"}" loading="lazy" draggable="false">
       </div>`;
     }
 
@@ -386,12 +386,16 @@
       }
       overlay.onpointerdown = (ev) => {
         if (ev.button !== 0) return;
+        ev.preventDefault();
         fromEvent(ev);
         overlay.setPointerCapture(ev.pointerId);
         overlay.onpointermove = (e) => { if (e.buttons) fromEvent(e); };
         overlay.onpointerup = () => { overlay.onpointermove = null; overlay.onpointerup = null; };
         overlay.onpointercancel = () => { overlay.onpointermove = null; overlay.onpointerup = null; };
       };
+      overlay.ondragstart = (ev) => ev.preventDefault();
+      overlay.onselectstart = (ev) => ev.preventDefault();
+      overlay.onmousedown = (ev) => ev.preventDefault();
     }
 
     function syncOverlayWidth() {
