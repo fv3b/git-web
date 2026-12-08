@@ -521,9 +521,33 @@
     try {
       await refreshRepo();
     } catch (e) {
-      $("app").innerHTML = `<div class="fatal"><b>打不开这个仓库</b><p>${esc(e.message)}</p><button class="btn" id="fatal-home">回到首页</button></div>`;
+      const canInit = e.code === "not_a_git_repo";
+      $("app").innerHTML = `<div class="fatal">
+        <b>打不开这个仓库</b>
+        <p>${esc(e.message)}</p>
+        <div class="fatal-actions">
+          <button class="btn" id="fatal-home">回到首页</button>
+          ${canInit ? `<button class="btn primary" id="fatal-init">创建本地 Git 仓库</button>` : ""}
+        </div>
+      </div>`;
       $("app-head").classList.add("hidden");
       $("fatal-home").onclick = () => navigate({ repo: "", view: "worktree", tab: "status", path: "" });
+      if (canInit) {
+        $("fatal-init").onclick = async () => {
+          const btn = $("fatal-init");
+          btn.disabled = true;
+          btn.textContent = "初始化中…";
+          try {
+            const res = await post("/api/git-init", { path: state.repo });
+            toast(res.existing ? "这已经是 Git 仓库" : "已创建本地 Git 仓库");
+            navigate({ repo: res.path, view: "git", tab: "status", path: "" });
+          } catch (err) {
+            toast("初始化失败：" + err.message, "err");
+            btn.disabled = false;
+            btn.textContent = "创建本地 Git 仓库";
+          }
+        };
+      }
       return;
     }
     if (mountedRepo !== state.repo) {

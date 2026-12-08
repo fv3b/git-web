@@ -158,6 +158,7 @@ button { cursor: pointer; }
 .recent-open:hover { border-color: var(--accent); color: var(--accent); }
 .fatal { padding: 40px; max-width: 720px; }
 .fatal b { font-size: 16px; color: var(--bad); }
+.fatal-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 
 /* ---------- git management shell ---------- */
 .git-view { height: calc(100vh - var(--app-head-h)); display: grid; grid-template-columns: var(--git-side-w, 224px) 6px minmax(0, 1fr); grid-template-areas: "side split main"; }

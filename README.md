@@ -63,3 +63,4 @@ OpenCode 输入框上方的「更多」面板里：`登录自启项`、`文件�
 - 不做 IDE：没有终端、语言服务、扩展市场、全项目搜索。
 - v1 不做 GitHub/GitLab PR、rebase、cherry-pick、blame、子模块操作、force push。
 - 网络类 git 不弹凭据窗；没缓存凭据会 30 秒内失败并提示先在终端登录。
+- 打开非 git 目录时，错误卡片可直接「创建本地 Git 仓库」（`git init -b main`）；没有 remote 的本地仓库照常提交/看历史/建分支，只禁用抓取/拉取/推送。
