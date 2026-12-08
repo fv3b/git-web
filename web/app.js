@@ -413,36 +413,13 @@
     if (!state.repo || !state.info) { head.classList.add("hidden"); return; }
     head.classList.remove("hidden");
     $("repo-name").textContent = state.info.name || state.repo;
-    const repoPath = $("repo-path");
     const repoName = $("repo-name");
-    const repoFolder = $("repo-folder");
-    const openRepoFolder = (e) => {
-      if (e) e.stopPropagation();
-      openFolder(state.repo);
-    };
     const copyRepoPath = (e) => {
       if (e) { e.preventDefault(); e.stopPropagation(); }
       if (window.GitCtx) GitCtx.copy(state.repo);
     };
     repoName.title = "点击复制仓库路径；右键打开菜单";
     repoName.onclick = copyRepoPath;
-    repoPath.textContent = state.repo;
-    repoPath.title = "点击复制仓库路径；右键打开菜单";
-    if (repoPath.__copyHandler) {
-      repoPath.removeEventListener("click", repoPath.__copyHandler, true);
-    }
-    const repoClick = (e) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (window.GitCtx) GitCtx.copy(state.repo);
-    };
-    repoPath.__copyHandler = repoClick;
-    repoPath.addEventListener("click", repoClick, true);
-    repoPath.oncopy = (e) => e.preventDefault();
-    if (repoFolder) {
-      repoFolder.title = "打开仓库所在文件夹";
-      repoFolder.onclick = openRepoFolder;
-    }
     $("repo-branch").textContent = state.info.detached ? `detached at ${state.info.branch}` : state.info.branch;
     const badges = $("repo-badges");
     if (badges) {
