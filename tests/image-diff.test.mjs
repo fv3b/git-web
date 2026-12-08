@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { formatSize, formatKind, sideState, modeEnabled, scaledSize, diffPercent, isAnimatedPath } = require("../web/image-diff.js");
+const { formatSize, formatKind, sideState, modeEnabled, scaledSize, diffPercent, isAnimatedPath, overlayWidth } = require("../web/image-diff.js");
 
 test("formatSize and formatKind", () => {
   assert.equal(formatSize(999), "999 B");
@@ -42,6 +42,13 @@ test("animated formats use the first frame", () => {
   assert.equal(isAnimatedPath("a.webp"), true);
   assert.equal(isAnimatedPath("a.avif"), true);
   assert.equal(isAnimatedPath("a.png"), false);
+});
+
+test("overlay width fits the image, not the whole panel", () => {
+  assert.equal(overlayWidth(120, 80, 120, 80, 691, 500), 120);
+  assert.equal(overlayWidth(1416, 861, 1336, 801, 1000, 500), 822);
+  assert.equal(overlayWidth(100, 400, 100, 400, 1000, 500), 100);
+  assert.equal(overlayWidth(1000, 100, 1000, 100, 500, 500), 500);
 });
 
 test("formatKind and sideState handle SVG/LFS", () => {

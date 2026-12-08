@@ -84,6 +84,18 @@
     return Math.round((n / t) * 1000) / 10;
   }
 
+  function overlayWidth(oldW, oldH, newW, newH, availW, maxH) {
+    const ow = Number(oldW) || 0;
+    const oh = Number(oldH) || 0;
+    const nw = Number(newW) || 0;
+    const nh = Number(newH) || 0;
+    const avail = Number(availW) || 0;
+    const capH = Number(maxH) || 0;
+    if (ow <= 0 || oh <= 0 || nw <= 0 || nh <= 0 || avail <= 0 || capH <= 0) return 0;
+    const minAspect = Math.min(ow / oh, nw / nh);
+    return Math.max(1, Math.round(Math.min(avail, Math.max(ow, nw), capH * minAspect)));
+  }
+
   function modeEnabled(mode, state) {
     const s = state || {};
     const hasOld = !!s.old;
@@ -275,6 +287,7 @@
         if (state.destroyed) return;
         const loading = img.closest(".image-diff-link")?.querySelector(".image-diff-loading");
         if (loading) loading.remove();
+        img.classList.add("loaded");
         state[side].width = img.naturalWidth;
         state[side].height = img.naturalHeight;
         if (state[side].width * state[side].height > MAX_INLINE_PIXELS) {
@@ -286,6 +299,7 @@
         updateMeta();
         updateNote();
         renderModes();
+        syncOverlayWidth();
       };
       img.onerror = () => {
         if (state.destroyed) return;
@@ -335,11 +349,14 @@
     function overlayControls(mode) {
       const value = mode === "swipe" ? Math.round(state.split) : Math.round(state.opacity * 100);
       const label = mode === "swipe" ? "分割位置" : "透明度";
+      const links = [
+        sides.old ? `<a href="${esc(group.old_url)}" target="_blank" rel="noopener">旧图</a>` : "",
+        sides.new ? `<a href="${esc(group.new_url)}" target="_blank" rel="noopener">新图</a>` : "",
+      ].filter(Boolean).join("");
       return `<div class="image-diff-controls">
         <span class="image-diff-control-label">${label}</span>
         <input type="range" min="0" max="100" step="1" value="${value}" aria-label="${label}">
-        ${sides.old ? `<a href="${esc(group.old_url)}" target="_blank" rel="noopener">旧图</a>` : ""}
-        ${sides.new ? `<a href="${esc(group.new_url)}" target="_blank" rel="noopener">新图</a>` : ""}
+        <div class="image-diff-controls-links">${links}</div>
       </div>`;
     }
 
@@ -377,6 +394,28 @@
       };
     }
 
+    function syncOverlayWidth() {
+      if (state.mode !== "swipe" && state.mode !== "onion") return;
+      const overlay = stage.querySelector(".image-diff-overlay");
+      if (!overlay) return;
+      const avail = Math.max(40, (stage.clientWidth || 320) - 16);
+      const maxH = Math.max(120, window.innerHeight * 0.6 - 40);
+      const width = overlayWidth(
+        state.old.width, state.old.height,
+        state.new.width, state.new.height,
+        avail, maxH,
+      );
+      if (!width) return;
+      overlay.style.width = `${width}px`;
+      overlay.style.margin = "0 auto";
+      const controls = stage.querySelector(".image-diff-controls");
+      if (controls) controls.style.width = `${width}px`;
+    }
+
+    function onResize() {
+      syncOverlayWidth();
+    }
+
     function renderOverlay(mode) {
       const newClass = mode === "swipe" ? "swipe-new" : "onion-new";
       stage.innerHTML = `<div class="image-diff-overlay" style="--split:${state.split}%; --opacity:${state.opacity}">
@@ -387,6 +426,7 @@
       loadSide("old");
       loadSide("new");
       wireOverlay(mode);
+      syncOverlayWidth();
       updateNote();
     }
 
@@ -591,6 +631,7 @@
       state.destroyed = true;
       state.diffToken++;
       clearTimeout(state.diffTimer);
+      window.removeEventListener("resize", onResize);
       for (const side of ["old", "new"]) {
         try { state[side].source?.close(); } catch (e) {}
         state[side].source = null;
@@ -606,13 +647,14 @@
       return { destroy };
     }
 
+    window.addEventListener("resize", onResize);
     render();
     return { destroy };
   }
 
   const api = {
     mount, formatSize, formatKind, sideState,
-    scaledSize, diffPercent, modeEnabled, isAnimatedPath,
+    scaledSize, diffPercent, modeEnabled, isAnimatedPath, overlayWidth,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.GitImageDiff = api;
