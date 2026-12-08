@@ -46,7 +46,7 @@
         </aside>
         <div class="split-v" id="git-side-split" role="separator" aria-orientation="vertical" title="拖动调整侧栏宽度"></div>
         <section class="git-main">
-          <div class="git-toolbar">
+          <div class="git-toolbar" id="git-actions">
             <button class="btn small primary" id="git-commit">提交</button>
             <button class="btn small" id="git-pull">拉取</button>
             <button class="btn small" id="git-push">推送</button>
@@ -59,6 +59,7 @@
 
     const $ = (id) => root.querySelector("#" + id);
     const content = $("git-content");
+    const actionsEl = $("git-actions");
     const viewEl = root.querySelector(".git-view");
 
     if (window.GitSplit) {
@@ -268,7 +269,9 @@
         state.path = "";
       }
       const existed = !!state.panes[tab];
-      pane(tab);
+      const paneEl = pane(tab);
+      const actionsSlot = paneEl.querySelector(".pane-actions");
+      if (actionsSlot && actionsEl.parentElement !== actionsSlot) actionsSlot.appendChild(actionsEl);
       for (const [name, el] of Object.entries(state.panes)) el.classList.toggle("hidden", name !== tab);
       applyTabButtons();
       if (!o.silent && window.GitWeb && GitWeb.setGitLocation) GitWeb.setGitLocation(tab, state.path);

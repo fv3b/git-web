@@ -14,6 +14,10 @@
 
     root.innerHTML = `
       <div class="stash-view">
+        <div class="stash-filter">
+          <span class="pane-actions" id="stash-actions"></span>
+          <span class="sp"></span>
+        </div>
         <div class="stash-detail" id="stash-detail">
           <div class="stash-meta" id="stash-meta"><div class="hint pad">选择左侧贮藏查看详情</div></div>
           <div class="split-h" id="stash-meta-split" role="separator" aria-orientation="horizontal" title="拖动调整说明 / 文件列表高度"></div>

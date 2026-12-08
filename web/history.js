@@ -23,6 +23,8 @@
       <div class="history embedded">
         <section class="history-main">
           <div class="history-filter">
+            <span class="pane-actions" id="hist-actions"></span>
+            <span class="pane-sep" aria-hidden="true"></span>
             <input id="hist-search" placeholder="搜索说明、作者或提交号" autocomplete="off">
             <span id="hist-path-chip" class="path-chip" style="display:none"></span>
             <button id="hist-clear" class="btn tiny" title="清除搜索和路径筛选">全部</button>

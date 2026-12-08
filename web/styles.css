@@ -1,5 +1,6 @@
 :root {
   color-scheme: light;
+  --app-head-h: 44px;
   --bg: #ffffff;
   --panel: #f5f5f5;
   --panel-2: #ececec;
@@ -82,7 +83,7 @@ button { cursor: pointer; }
 
 /* ---------- top head ---------- */
 .app-head {
-  height: 50px;
+  height: var(--app-head-h);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -159,7 +160,7 @@ button { cursor: pointer; }
 .fatal b { font-size: 16px; color: var(--bad); }
 
 /* ---------- git management shell ---------- */
-.git-view { height: calc(100vh - 50px); display: grid; grid-template-columns: var(--git-side-w, 224px) 6px minmax(0, 1fr); grid-template-areas: "side split main"; }
+.git-view { height: calc(100vh - var(--app-head-h)); display: grid; grid-template-columns: var(--git-side-w, 224px) 6px minmax(0, 1fr); grid-template-areas: "side split main"; }
 .git-view > .split-v { grid-area: split; }
 .git-sidebar { grid-area: side; border-right: 1px solid var(--line); background: var(--panel); min-height: 0; overflow: auto; }
 .git-nav { display: flex; flex-direction: column; padding: 6px; gap: 2px; border-bottom: 1px solid var(--line); }
@@ -197,9 +198,14 @@ button { cursor: pointer; }
 .ref-row.on .ref-badge.behind { color: var(--bad); border-color: var(--bad); }
 .pad-sm { padding: 5px 7px; }
 .git-main { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.git-toolbar { display: flex; align-items: center; gap: 7px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); min-height: 40px; }
+.git-toolbar { display: flex; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; min-height: 0; flex: none; }
 .git-toolbar .branch-select { max-width: 170px; }
-.toolbar-sep { width: 1px; height: 20px; background: var(--line); margin: 0 8px; flex: none; }
+.git-toolbar .btn.small { padding: 2px 8px; }
+.toolbar-sep { width: 1px; height: 16px; background: var(--line); margin: 0 4px; flex: none; }
+.pane-actions { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.pane-actions:empty { display: none; }
+.pane-sep { width: 1px; height: 16px; background: var(--line); margin: 0 2px; flex: none; }
+.pane-actions:empty + .pane-sep { display: none; }
 .side-action { border: 0; background: transparent; padding: 0 2px; color: var(--accent); font-size: 10.5px; cursor: pointer; }
 .side-action:hover { text-decoration: underline; }
 .side-action:disabled { color: var(--faint); cursor: default; text-decoration: none; }
@@ -210,7 +216,7 @@ button { cursor: pointer; }
 
 /* ---------- worktree ---------- */
 .worktree {
-  height: calc(100vh - 50px);
+  height: calc(100vh - var(--app-head-h));
   --file-pane-w: 260px;
   display: grid;
   grid-template-columns: var(--file-pane-w) 6px minmax(0, 1fr);
@@ -218,7 +224,7 @@ button { cursor: pointer; }
   grid-template-areas: "files split editor";
 }
 .worktree > .split-v { grid-area: split; }
-.view-root { height: calc(100vh - 50px); }
+.view-root { height: calc(100vh - var(--app-head-h)); }
 .view-root.hidden { display: none; }
 .file-pane { grid-area: files; border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
 .pane-head { display: flex; gap: 6px; padding: 7px; border-bottom: 1px solid var(--line); }
@@ -299,15 +305,16 @@ button { cursor: pointer; }
 body.split-dragging { cursor: col-resize; user-select: none; }
 
 /* ---------- file status ---------- */
-.status-view { height: calc(100vh - 50px); display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+.status-view { height: calc(100vh - var(--app-head-h)); display: grid; grid-template-columns: 220px minmax(0, 1fr); }
 .status-view.embedded { height: 100%; grid-template-columns: minmax(0, 1fr); }
 .status-view.embedded .status-sidebar { display: none; }
 .status-sidebar { border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
 .status-side-current { padding: 6px 10px; margin: 4px 6px; background: var(--selected); color: #fff; border-radius: 3px; font-size: 12px; }
 .status-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-.status-filter { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.status-filter select, .status-filter input { border: 1px solid var(--line); border-radius: 4px; padding: 3px 7px; background: var(--field); }
-.status-filter input { width: 220px; }
+.status-filter { display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
+.status-filter select, .status-filter input { border: 1px solid var(--line); border-radius: 4px; padding: 2px 7px; background: var(--field); }
+.status-filter input { flex: 1 1 180px; width: auto; max-width: 260px; min-width: 120px; }
+.status-filter .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, var(--status-list-w, 52%)) 6px minmax(0, 1fr); }
 .status-lists { display: grid; grid-template-rows: minmax(90px, var(--staged-h, 38%)) 6px minmax(0, 1fr); min-height: 0; min-width: 0; }
 .status-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
@@ -315,7 +322,7 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .unstaged-pane { min-height: 0; }
 .status-split-h, .status-split-v { flex: none; }
 .status-pane.drag-over { background: var(--drop-bg); }
-.status-pane-head { display: flex; align-items: center; gap: 8px; height: 27px; padding: 0 9px; background: var(--panel-2); border-bottom: 1px solid var(--line); flex: none; }
+.status-pane-head { display: flex; align-items: center; gap: 8px; height: 25px; padding: 0 9px; background: var(--panel-2); border-bottom: 1px solid var(--line); flex: none; }
 .status-pane-head .check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .status-pane-head input { margin: 0; accent-color: var(--accent); }
 .status-file-list { flex: 1; overflow-y: auto; overflow-x: hidden; background: var(--card); min-height: 0; min-width: 0; }
@@ -344,14 +351,14 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 
 /* ---------- hunk list (status / history) ---------- */
 .hunks-view { --hunk-ln-w: 32px; height: 100%; min-height: 0; display: flex; flex-direction: column; background: var(--soft); }
-.hunks-toolbar { flex: none; min-height: 32px; display: flex; align-items: center; gap: 6px; padding: 3px 9px; background: var(--panel); border-bottom: 1px solid var(--line); }
-.hunks-summary { font-size: 11.5px; color: var(--muted); }
-.hunk-wrap-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
-.hunk-wrap-toggle input { margin: 0; accent-color: var(--accent); }
+.hunks-toolbar { flex: none; min-height: 24px; display: flex; align-items: center; gap: 4px; padding: 1px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.hunks-summary { font-size: 11px; color: var(--muted); }
+.hunk-wrap-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); cursor: pointer; user-select: none; white-space: nowrap; }
+.hunk-wrap-toggle input { width: 12px; height: 12px; margin: 0; accent-color: var(--accent); }
 .hunks-scroll { flex: 1; min-height: 0; overflow: auto; }
 .hunk-group { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .hunk-group:last-child { border-bottom: 0; }
-.hunk-group-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 9px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-size: 12px; }
+.hunk-group-head { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 6px; min-height: 26px; padding: 1px 9px; background: var(--panel-2); border-bottom: 1px solid var(--line); font-size: 12px; }
 .hunk-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, Consolas, monospace; }
 .hunk-mode { flex: none; font-size: 10px; line-height: 15px; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); }
 .hunk-mode.stage { color: var(--warn); border-color: var(--warn-line); background: var(--warn-bg); }
@@ -399,7 +406,7 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .filter-note { color: var(--faint); font-size: 10.5px; }
 
 /* ---------- history ---------- */
-.history { height: calc(100vh - 50px); display: grid; grid-template-columns: 220px minmax(0, 1fr); }
+.history { height: calc(100vh - var(--app-head-h)); display: grid; grid-template-columns: 220px minmax(0, 1fr); }
 .history.embedded { height: 100%; display: flex; flex-direction: column; min-height: 0; }
 .refs-pane { border-right: 1px solid var(--line); background: var(--panel); overflow: auto; }
 .refs-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
@@ -410,13 +417,14 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .ref-row.current { font-weight: 600; color: var(--accent); }
 .ref-row.on { background: var(--selected); color: #fff; }
 .history-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-.history-filter { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
-.history-filter input { flex: 1; max-width: 380px; border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; background: var(--field); }
+.history-filter { display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
+.history-filter input { flex: 1 1 220px; min-width: 120px; max-width: 380px; border: 1px solid var(--line); border-radius: 4px; padding: 2px 8px; background: var(--field); }
+.history-filter .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .path-chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--card); padding: 2px 7px; border-radius: 10px; font-size: 11px; color: var(--accent); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .path-chip .chip-x { border: 0; background: transparent; color: var(--faint); cursor: pointer; }
 .commit-table-wrap { flex: 1 1 0; min-height: 80px; overflow: auto; background: var(--card); --graph-width: 160px; }
 .commit-head, .commit-row { display: grid; grid-template-columns: var(--graph-width) minmax(240px, 1fr) 150px 160px 88px; align-items: center; }
-.commit-head { position: sticky; top: 0; z-index: 4; height: 27px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
+.commit-head { position: sticky; top: 0; z-index: 4; height: 24px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11.5px; }
 .commit-head > div, .commit-row > div { padding: 0 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commit-body { position: relative; min-height: 120px; }
 .commit-graph { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; }
@@ -460,6 +468,7 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 
 /* ---------- stash ---------- */
 .stash-view { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.stash-filter { display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-bottom: 1px solid var(--line); background: var(--panel); flex: none; }
 .stash-detail { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(260px, var(--stash-side-w, 40%)) 6px minmax(0, 1fr); grid-template-rows: minmax(50px, var(--stash-meta-h, 36%)) 6px minmax(0, 1fr); }
 .stash-meta { grid-column: 1; grid-row: 1; padding: 8px 10px; overflow: auto; border-right: 1px solid var(--line); }
 .stash-files { grid-column: 1; grid-row: 3; overflow: auto; border-right: 1px solid var(--line); padding: 4px; }

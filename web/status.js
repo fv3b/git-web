@@ -31,6 +31,8 @@
         </aside>`}
         <section class="status-main">
           <div class="status-filter">
+            <span class="pane-actions" id="status-actions"></span>
+            <span class="pane-sep" aria-hidden="true"></span>
             <select id="status-sort" title="排序">
               <option value="status">按文件状态排序</option>
               <option value="path">按路径排序</option>
