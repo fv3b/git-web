@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { formatSize, formatKind, sideState, modeEnabled } = require("../web/image-diff.js");
+const { formatSize, formatKind, sideState, modeEnabled, scaledSize, diffPercent, isAnimatedPath } = require("../web/image-diff.js");
 
 test("formatSize and formatKind", () => {
   assert.equal(formatSize(999), "999 B");
@@ -23,4 +23,23 @@ test("swipe and onion need both sides", () => {
   assert.equal(modeEnabled("swipe", { old: true, new: true }), true);
   assert.equal(modeEnabled("swipe", { old: false, new: true }), false);
   assert.equal(modeEnabled("onion", { old: true, new: false }), false);
+});
+
+test("diff helpers", () => {
+  assert.equal(diffPercent(25, 100), 25);
+  const s = scaledSize(4000, 3000, 4_000_000);
+  assert.ok(s.width * s.height <= 4_000_000);
+  assert.ok(Math.abs(s.width / s.height - 4 / 3) < 0.01);
+});
+
+test("diff mode requires equal dimensions", () => {
+  assert.equal(modeEnabled("diff", { old: true, new: true, oldW: 10, oldH: 10, newW: 10, newH: 10 }), true);
+  assert.equal(modeEnabled("diff", { old: true, new: true, oldW: 10, oldH: 10, newW: 20, newH: 10 }), false);
+});
+
+test("animated formats use the first frame", () => {
+  assert.equal(isAnimatedPath("a.gif"), true);
+  assert.equal(isAnimatedPath("a.webp"), true);
+  assert.equal(isAnimatedPath("a.avif"), true);
+  assert.equal(isAnimatedPath("a.png"), false);
 });

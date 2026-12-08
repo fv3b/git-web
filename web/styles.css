@@ -435,6 +435,12 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .image-diff-control-label { color: var(--faint); font-size: 10.5px; white-space: nowrap; }
 .image-diff-controls input[type=range] { flex: 1; min-width: 80px; accent-color: var(--accent); }
 .image-diff-controls a { color: var(--accent); font-size: 11px; }
+.image-diff-diff { padding: 8px; }
+.image-diff-diff-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+.image-diff-diff-pct { color: var(--ink); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.image-diff-threshold { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10.5px; }
+.image-diff-threshold input { width: 120px; accent-color: var(--accent); }
+.image-diff-canvas { max-width: 100%; max-height: calc(60vh - 40px); display: block; margin: 0 auto; background: var(--checker-a); }
 .hunks-scroll.no-wrap .hunk-group { width: max-content; min-width: 100%; }
 .hunks-scroll.no-wrap .hunk { width: max-content; min-width: calc(100% - 16px); }
 .hunks-scroll.no-wrap .hunk-row { width: max-content; min-width: 100%; grid-template-columns: var(--hunk-ln-w) var(--hunk-ln-w) 16px max-content; }

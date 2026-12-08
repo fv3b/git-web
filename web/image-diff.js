@@ -51,6 +51,12 @@
     return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : "图片";
   }
 
+  function isAnimatedPath(path) {
+    const name = String(path || "").split(/[\\/]/).pop() || "";
+    const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
+    return ext === "gif" || ext === "webp" || ext === "avif" || ext === "apng";
+  }
+
   function sideState(group) {
     const g = group || {};
     return {
@@ -140,13 +146,15 @@
     const state = {
       group,
       mode: saved === "diff" ? "side" : saved,
-      old: { width: 0, height: 0, failed: false, failedMessage: "" },
-      new: { width: 0, height: 0, failed: false, failedMessage: "" },
+      old: { width: 0, height: 0, failed: false, failedMessage: "", source: null, sourcePromise: null },
+      new: { width: 0, height: 0, failed: false, failedMessage: "", source: null, sourcePromise: null },
       destroyed: false,
       split: 50,
       opacity: 0.5,
       threshold: 0.1,
-      diff: null,
+      diffBase: null,
+      diffToken: 0,
+      diffTimer: 0,
     };
 
     host.innerHTML = `<div class="image-diff">
@@ -216,6 +224,7 @@
     }
 
     function updateNote() {
+      if (state.mode === "diff") return;
       if (!sides.old && !sides.new) {
         noteEl.textContent = "";
         return;
@@ -373,11 +382,170 @@
       updateNote();
     }
 
+    async function loadDiffSource(side) {
+      const entry = state[side];
+      if (entry.source) return entry.source;
+      if (entry.sourcePromise) return entry.sourcePromise;
+      const url = side === "old" ? group.old_url : group.new_url;
+      entry.sourcePromise = (async () => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("读取图片失败");
+        const blob = await res.blob();
+        const target = scaledSize(state.old.width, state.old.height, MAX_DIFF_PIXELS);
+        let bitmap = null;
+        try {
+          bitmap = await createImageBitmap(blob, {
+            resizeWidth: target.width, resizeHeight: target.height, resizeQuality: "high",
+          });
+        } catch (e) {
+          try { bitmap = await createImageBitmap(blob); } catch (e2) { bitmap = null; }
+        }
+        if (bitmap) {
+          return {
+            source: bitmap, width: bitmap.width, height: bitmap.height,
+            close: () => bitmap.close && bitmap.close(),
+          };
+        }
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = target.width;
+        canvas.height = target.height;
+        canvas.getContext("2d").drawImage(img, 0, 0, target.width, target.height);
+        return { source: canvas, width: target.width, height: target.height, close: () => {} };
+      })();
+      try {
+        entry.source = await entry.sourcePromise;
+        return entry.source;
+      } finally {
+        entry.sourcePromise = null;
+      }
+    }
+
+    function diffCanvas() {
+      return stage.querySelector(".image-diff-canvas");
+    }
+
+    function diffPctEl() {
+      return stage.querySelector(".image-diff-diff-pct");
+    }
+
+    function showDiffError(message) {
+      const pct = diffPctEl();
+      if (pct) pct.textContent = message;
+    }
+
+    function drawDiff(out, count, scaled) {
+      const canvas = diffCanvas();
+      if (!canvas) return;
+      canvas.width = out.width;
+      canvas.height = out.height;
+      canvas.getContext("2d").putImageData(out, 0, 0);
+      const pct = diffPercent(count, out.width * out.height);
+      const label = diffPctEl();
+      if (label) {
+        label.textContent = `差异 ${pct.toFixed(1)}%`;
+        label.title = `${count} 个差异像素`;
+      }
+      const notes = [];
+      if (isAnimatedPath(group.path)) notes.push("动画，按首帧比较");
+      if (scaled) notes.push("按缩放后计算");
+      noteEl.textContent = notes.join(" · ");
+    }
+
+    async function runPixelmatch() {
+      if (!state.diffBase) return;
+      const token = ++state.diffToken;
+      const { a, b, w, h, scaled } = state.diffBase;
+      try {
+        const mod = await import("/web/vendor/pixelmatch.js");
+        if (token !== state.diffToken || state.destroyed) return;
+        const outCanvas = document.createElement("canvas");
+        outCanvas.width = w;
+        outCanvas.height = h;
+        const out = outCanvas.getContext("2d").createImageData(w, h);
+        const count = mod.default(a, b, out.data, w, h, {
+          threshold: state.threshold,
+          includeAA: false,
+          diffMask: false,
+          alpha: 0.15,
+        });
+        if (token !== state.diffToken || state.destroyed) return;
+        drawDiff(out, count, scaled);
+      } catch (e) {
+        if (token === state.diffToken) showDiffError("无法计算差异");
+      }
+    }
+
+    async function computeDiffBase() {
+      const token = ++state.diffToken;
+      showDiffError("计算差异…");
+      try {
+        const [aSrc, bSrc] = await Promise.all([loadDiffSource("old"), loadDiffSource("new")]);
+        if (token !== state.diffToken || state.destroyed) return;
+        const target = scaledSize(state.old.width, state.old.height, MAX_DIFF_PIXELS);
+        if (!target.width || !target.height) {
+          showDiffError("无法读取图片尺寸");
+          return;
+        }
+        const c1 = document.createElement("canvas");
+        const c2 = document.createElement("canvas");
+        c1.width = c2.width = target.width;
+        c1.height = c2.height = target.height;
+        const x1 = c1.getContext("2d");
+        const x2 = c2.getContext("2d");
+        x1.drawImage(aSrc.source, 0, 0, target.width, target.height);
+        x2.drawImage(bSrc.source, 0, 0, target.width, target.height);
+        const a = x1.getImageData(0, 0, target.width, target.height);
+        const b = x2.getImageData(0, 0, target.width, target.height);
+        state.diffBase = {
+          a: a.data, b: b.data, w: target.width, h: target.height,
+          scaled: target.width !== state.old.width || target.height !== state.old.height,
+        };
+        await runPixelmatch();
+      } catch (e) {
+        if (token === state.diffToken) showDiffError("无法计算差异");
+      }
+    }
+
+    function renderDiff() {
+      if (!modeEnabled("diff", usable())) {
+        state.mode = "side";
+        render();
+        return;
+      }
+      stage.innerHTML = `<div class="image-diff-diff">
+        <div class="image-diff-diff-head">
+          <span class="image-diff-diff-pct">计算差异…</span>
+          <label class="image-diff-threshold">灵敏度
+            <input type="range" min="0.05" max="0.3" step="0.01" value="${state.threshold}" aria-label="差异灵敏度">
+          </label>
+        </div>
+        <canvas class="image-diff-canvas"></canvas>
+      </div>`;
+      const range = stage.querySelector(".image-diff-threshold input");
+      if (range) {
+        range.oninput = () => {
+          state.threshold = Number(range.value);
+          clearTimeout(state.diffTimer);
+          state.diffTimer = setTimeout(() => {
+            if (state.destroyed) return;
+            if (state.diffBase) runPixelmatch();
+            else computeDiffBase();
+          }, 150);
+        };
+      }
+      if (state.diffBase) runPixelmatch();
+      else computeDiffBase();
+    }
+
     function renderModes() {
       const modes = [
         { id: "side", label: "并排" },
         { id: "swipe", label: "滑动" },
         { id: "onion", label: "叠加" },
+        { id: "diff", label: "差异" },
       ];
       const stateObj = usable();
       modesEl.innerHTML = modes.map((m) => {
@@ -400,6 +568,7 @@
       if (state.mode === "side") renderSide();
       else if (state.mode === "swipe") renderOverlay("swipe");
       else if (state.mode === "onion") renderOverlay("onion");
+      else if (state.mode === "diff") renderDiff();
       updateMeta();
       renderModes();
       updateNote();
@@ -407,6 +576,12 @@
 
     function destroy() {
       state.destroyed = true;
+      state.diffToken++;
+      clearTimeout(state.diffTimer);
+      for (const side of ["old", "new"]) {
+        try { state[side].source?.close(); } catch (e) {}
+        state[side].source = null;
+      }
       host.innerHTML = "";
     }
 
@@ -424,7 +599,7 @@
 
   const api = {
     mount, formatSize, formatKind, sideState,
-    scaledSize, diffPercent, modeEnabled,
+    scaledSize, diffPercent, modeEnabled, isAnimatedPath,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.GitImageDiff = api;
