@@ -7,6 +7,17 @@
   const LS_IGNORED = "git-web.showIgnored";
   const LS_LAYOUT = "git-web.fileLayout";
   const LS_AUTO_REVEAL = "git-web.autoRevealChange";
+  const LS_SVG_VIEW = "git-web.svgView";
+
+  function normalizeSvgView(value) {
+    return value === "preview" ? "preview" : "source";
+  }
+  function readSvgView() {
+    try { return normalizeSvgView(localStorage.getItem(LS_SVG_VIEW)); } catch (e) { return "source"; }
+  }
+  function writeSvgView(view) {
+    try { localStorage.setItem(LS_SVG_VIEW, normalizeSvgView(view)); } catch (e) {}
+  }
 
   function readBool(key, fallback) { try { const v = localStorage.getItem(key); return v == null ? !!fallback : v === "1"; } catch (e) { return !!fallback; } }
   function writeBool(key, value) { try { localStorage.setItem(key, value ? "1" : "0"); } catch (e) {} }
@@ -26,6 +37,7 @@
       openDirs: new Set(), closedDirs: new Set(),
       diffView: "all", clickTimer: null, pendingPath: null,
     };
+    const svgTabs = new Set();
     root.innerHTML = `
       <div class="worktree">
         <aside class="file-pane">
@@ -563,13 +575,20 @@
       const previewHost = wrap.querySelector(".svg-tab-preview");
       const editor = mountTextEditor(sourceHost, path, tab);
       let preview = null;
-      function setView(view) {
-        sourceHost.classList.toggle("hidden", view !== "source");
-        previewHost.classList.toggle("hidden", view !== "preview");
+      const handle = { setView: (value) => setView(value, false) };
+      svgTabs.add(handle);
+      function setView(view, persist) {
+        const next = normalizeSvgView(view);
+        sourceHost.classList.toggle("hidden", next !== "source");
+        previewHost.classList.toggle("hidden", next !== "preview");
         wrap.querySelectorAll("[data-view]").forEach((b) => {
-          b.classList.toggle("on", b.getAttribute("data-view") === view);
+          b.classList.toggle("on", b.getAttribute("data-view") === next);
         });
-        if (view === "preview") {
+        if (persist) {
+          writeSvgView(next);
+          for (const other of svgTabs) if (other !== handle) other.setView(next);
+        }
+        if (next === "preview") {
           if (!preview) preview = mountImageDiff(previewHost, path, state.diffView);
           else preview.setDiffView(state.diffView);
         } else {
@@ -577,8 +596,9 @@
         }
       }
       wrap.querySelectorAll("[data-view]").forEach((b) => {
-        b.onclick = () => setView(b.getAttribute("data-view"));
+        b.onclick = () => setView(b.getAttribute("data-view"), true);
       });
+      setView(readSvgView(), false);
       return {
         setDiffView(v) {
           editor.setDiffView(v);
@@ -591,6 +611,7 @@
         },
         save: () => editor.save(),
         destroy() {
+          svgTabs.delete(handle);
           editor.destroy();
           if (preview) preview.destroy();
           wrap.remove();
@@ -953,7 +974,13 @@
       layoutUi();
       renderTree();
     };
+    const onStorageSvgView = (e) => {
+      if (e.key !== LS_SVG_VIEW) return;
+      const view = normalizeSvgView(e.newValue);
+      for (const tab of svgTabs) tab.setView(view);
+    };
     window.addEventListener("storage", onStorageLayout);
+    window.addEventListener("storage", onStorageSvgView);
     const treeEl = $("file-tree");
     treeEl.addEventListener("dragover", (e) => {
       if (state.layout !== "tree" || e.target !== treeEl) return;
@@ -1036,6 +1063,7 @@
       if (toolbarObserver) toolbarObserver.disconnect();
       else window.removeEventListener("resize", updateToolbarCompact);
       window.removeEventListener("storage", onStorageLayout);
+      window.removeEventListener("storage", onStorageSvgView);
       for (const tab of state.tabs) if (tab.editor) tab.editor.destroy();
       state.tabs = [];
     };
