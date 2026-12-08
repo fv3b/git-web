@@ -1309,41 +1309,76 @@ def commit_diff(repo: Path, commit_hash: str | None, path: str | None) -> dict:
     if not commit_hash or not path:
         raise ApiError(400, "commit_required", "缺少 hash/path")
     try:
-        parents = run_git_text(repo, ["rev-list", "--parents", "-n", "1", commit_hash]).split()
+        _commit_parents(repo, commit_hash)
     except ApiError as exc:
         raise ApiError(404, "commit_not_found", "找不到这个提交") from exc
-    try:
-        new_text = run_git_text(repo, ["show", f"{commit_hash}:{path}"])
-    except ApiError:
-        new_text = ""
-    new_size = _git_blob_size(repo, f"{commit_hash}:{path}")
-    old_text = ""
-    old_parent = parents[1] if len(parents) > 1 else None
-    if len(parents) > 1:
-        old_text = None
-        for parent in parents[1:]:
-            try:
-                candidate = run_git_text(repo, ["show", f"{parent}:{path}"])
-            except ApiError:
-                candidate = ""
-            if candidate != new_text:
-                old_text = candidate
-                old_parent = parent
-                break
-            if old_text is None:
-                old_text = candidate
-                old_parent = parent
-        if old_text is None:
-            old_text = ""
-    old_size = _git_blob_size(repo, f"{old_parent}:{path}") if old_parent else None
-    binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
+    kind = kind_for_path(path)
+    new_spec = f"{commit_hash}:{path}"
+    new_size = _git_blob_size(repo, new_spec)
+    new_lfs = _side_is_lfs(repo, new_spec, new_size)
+    old_parent = _commit_old_parent(repo, commit_hash, path)
+    old_spec = f"{old_parent}:{path}" if old_parent else None
+    old_size = _git_blob_size(repo, old_spec) if old_spec else None
+    old_lfs = _side_is_lfs(repo, old_spec, old_size)
+    if kind is None and (old_lfs or new_lfs):
+        kind = "lfs"
+    if kind in ("image", "pdf", "lfs"):
+        if old_lfs and new_lfs:
+            kind = "lfs"
+        return {
+            "path": path,
+            "old_text": None,
+            "new_text": None,
+            "binary": True,
+            "kind": kind,
+            "mime": _mime_for_kind(kind, path),
+            "old_size": old_size,
+            "new_size": new_size,
+            "old_lfs": old_lfs,
+            "new_lfs": new_lfs,
+        }
+    if kind == "svg":
+        if (old_size is not None and old_size > MAX_TEXT_BYTES) or (
+            new_size is not None and new_size > MAX_TEXT_BYTES
+        ):
+            return {
+                "path": path, "old_text": None, "new_text": None, "binary": True,
+                "kind": "svg", "mime": SVG_MIME, "old_size": old_size, "new_size": new_size,
+                "old_lfs": old_lfs, "new_lfs": new_lfs,
+            }
+        old_data = None if old_lfs else _read_side_bytes(repo, old_spec, None, old_size)
+        new_data = None if new_lfs else _read_side_bytes(repo, new_spec, None, new_size)
+        return {
+            "path": path,
+            "old_text": "" if old_lfs else _decode_bytes(old_data),
+            "new_text": "" if new_lfs else _decode_bytes(new_data),
+            "binary": False,
+            "kind": "svg",
+            "mime": SVG_MIME,
+            "old_size": old_size,
+            "new_size": new_size,
+            "old_lfs": old_lfs,
+            "new_lfs": new_lfs,
+        }
+    old_data = _read_side_bytes(repo, old_spec, None, old_size)
+    new_data = _read_side_bytes(repo, new_spec, None, new_size)
+    binary = (
+        (old_size is not None and old_size > MAX_TEXT_BYTES)
+        or (new_size is not None and new_size > MAX_TEXT_BYTES)
+        or _looks_binary(old_data or b"")
+        or _looks_binary(new_data or b"")
+    )
     return {
         "path": path,
-        "old_text": None if binary else _normalize_newlines(old_text),
-        "new_text": None if binary else _normalize_newlines(new_text),
+        "old_text": None if binary else _decode_bytes(old_data),
+        "new_text": None if binary else _decode_bytes(new_data),
         "binary": binary,
+        "kind": None,
+        "mime": None,
         "old_size": old_size,
         "new_size": new_size,
+        "old_lfs": old_lfs,
+        "new_lfs": new_lfs,
     }
 
 
@@ -1566,59 +1601,123 @@ def _text_or_empty(text: str | None) -> str:
     return text or ""
 
 
+def _decode_bytes(data: bytes | None) -> str:
+    if not data:
+        return ""
+    return _normalize_newlines(data.decode("utf-8", errors="replace"))
+
+
+def _mime_for_kind(kind: str | None, rel: str) -> str | None:
+    if kind == "image":
+        return IMAGE_MIME_BY_EXT.get(Path(rel).suffix.lower(), "application/octet-stream")
+    if kind == "svg":
+        return SVG_MIME
+    if kind == "pdf":
+        return PDF_MIME
+    return None
+
+
+def _read_side_bytes(repo: Path, spec: str | None, path: Path | None,
+                     size: int | None) -> bytes | None:
+    if size is None or size > MAX_TEXT_BYTES:
+        return None
+    if path is not None:
+        try:
+            return path.read_bytes()
+        except OSError:
+            return None
+    return _git_blob_bytes(repo, spec or "")
+
+
+def _hunk_result(rel: str, mode: str, *, kind: str | None, binary: bool,
+                 old_size: int | None, new_size: int | None,
+                 old_lfs: bool, new_lfs: bool, hunks: list[dict]) -> dict:
+    return {
+        "path": rel,
+        "mode": mode,
+        "binary": binary,
+        "hunks": hunks,
+        "kind": kind,
+        "mime": _mime_for_kind(kind, rel),
+        "old_size": old_size,
+        "new_size": new_size,
+        "old_lfs": old_lfs,
+        "new_lfs": new_lfs,
+    }
+
+
 def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
     if not rel:
         raise ApiError(400, "path_required", "缺少文件路径")
     if mode not in ("unstaged", "staged"):
         raise ApiError(400, "bad_mode", "mode 只能是 unstaged 或 staged")
     path = resolve_file(repo, rel, must_exist=False)
+    kind = kind_for_path(rel)
     if mode == "unstaged":
-        old_size = _git_blob_size(repo, f":{rel}")
-        new_size = _work_size(path)
+        old_spec, new_spec = f":{rel}", None
+        old_path, new_path = None, path
     else:
-        old_size = _git_blob_size(repo, f"HEAD:{rel}")
-        new_size = _git_blob_size(repo, f":{rel}")
-    work = ""
-    if path.exists() and path.is_file():
-        try:
-            with path.open("rb") as f:
-                raw = f.read(BINARY_PROBE + 1)
-            if _looks_binary(raw):
-                return {
-                    "path": rel, "mode": mode, "binary": True, "hunks": [],
-                    "old_size": old_size, "new_size": new_size,
-                }
-            work = _normalize_newlines(path.read_text(encoding="utf-8", errors="replace", newline=""))
-        except OSError:
-            work = ""
-    index = git_index_content(repo, rel)
-    head = git_head_content(repo, rel)
-    if mode == "unstaged":
-        old_text = _text_or_empty(index)
-        new_text = work
-    else:
-        old_text = _text_or_empty(head)
-        new_text = _text_or_empty(index)
-    return {
-        "path": rel,
-        "mode": mode,
-        "binary": False,
-        "hunks": diff_hunks(old_text, new_text),
-        "old_size": old_size,
-        "new_size": new_size,
-    }
+        old_spec, new_spec = f"HEAD:{rel}", f":{rel}"
+        old_path = new_path = None
+    old_size = _work_size(path) if old_spec is None else _git_blob_size(repo, old_spec)
+    new_size = _work_size(path) if new_spec is None else _git_blob_size(repo, new_spec)
+    old_lfs = _side_is_lfs(repo, old_spec, old_size, path=old_path)
+    new_lfs = _side_is_lfs(repo, new_spec, new_size, path=new_path)
+    if kind is None and (old_lfs or new_lfs):
+        kind = "lfs"
+    if kind in ("image", "pdf", "lfs"):
+        if old_lfs and new_lfs:
+            kind = "lfs"
+        return _hunk_result(
+            rel, mode, kind=kind, binary=True, old_size=old_size, new_size=new_size,
+            old_lfs=old_lfs, new_lfs=new_lfs, hunks=[],
+        )
+    if kind == "svg":
+        if (old_size is not None and old_size > MAX_TEXT_BYTES) or (
+            new_size is not None and new_size > MAX_TEXT_BYTES
+        ):
+            return _hunk_result(
+                rel, mode, kind="svg", binary=True, old_size=old_size, new_size=new_size,
+                old_lfs=old_lfs, new_lfs=new_lfs, hunks=[],
+            )
+        old_data = None if old_lfs else _read_side_bytes(repo, old_spec, old_path, old_size)
+        new_data = None if new_lfs else _read_side_bytes(repo, new_spec, new_path, new_size)
+        old_text = "" if old_lfs else _decode_bytes(old_data)
+        new_text = "" if new_lfs else _decode_bytes(new_data)
+        return _hunk_result(
+            rel, mode, kind="svg", binary=False, old_size=old_size, new_size=new_size,
+            old_lfs=old_lfs, new_lfs=new_lfs, hunks=diff_hunks(old_text, new_text),
+        )
+    old_data = _read_side_bytes(repo, old_spec, old_path, old_size)
+    new_data = _read_side_bytes(repo, new_spec, new_path, new_size)
+    if ((old_size is not None and old_size > MAX_TEXT_BYTES)
+            or (new_size is not None and new_size > MAX_TEXT_BYTES)
+            or _looks_binary(old_data or b"")
+            or _looks_binary(new_data or b"")):
+        return _hunk_result(
+            rel, mode, kind=None, binary=True, old_size=old_size, new_size=new_size,
+            old_lfs=old_lfs, new_lfs=new_lfs, hunks=[],
+        )
+    return _hunk_result(
+        rel, mode, kind=None, binary=False, old_size=old_size, new_size=new_size,
+        old_lfs=old_lfs, new_lfs=new_lfs,
+        hunks=diff_hunks(_decode_bytes(old_data), _decode_bytes(new_data)),
+    )
 
 
 def commit_hunks(repo: Path, commit_hash: str | None, path: str | None) -> dict:
     d = commit_diff(repo, commit_hash, path)
-    sizes = {"old_size": d.get("old_size"), "new_size": d.get("new_size")}
+    meta = {
+        key: d.get(key)
+        for key in ("kind", "mime", "old_size", "new_size", "old_lfs", "new_lfs")
+    }
     if d["binary"]:
-        return {"path": path, "binary": True, "hunks": [], **sizes}
+        return {"path": path, "binary": True, "hunks": [], **meta}
     return {
         "path": path,
         "binary": False,
         "hunks": diff_hunks(d["old_text"] or "", d["new_text"] or ""),
-        **sizes,
+        **meta,
     }
 
 

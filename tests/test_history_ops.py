@@ -130,6 +130,30 @@ class HistoryOpsTests(unittest.TestCase):
             self.assertIn("TWO", diff["new_text"])
             self.assertNotIn("THREE", diff["new_text"])
 
+    def test_commit_hunks_image_merge_parent(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            a = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            b = b"\x89PNG\r\n\x1a\n" + b"B" * 40
+            (repo / "img.png").write_bytes(a)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "base image")
+            git(repo, "switch", "-q", "-c", "feature")
+            (repo / "img.png").write_bytes(b)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "feature image")
+            git(repo, "switch", "-q", "main")
+            write(repo / "a.txt", "one\nMAIN\nthree\n")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "main text")
+            git(repo, "merge", "--no-ff", "-q", "-m", "merge feature", "feature")
+            merge = git(repo, "rev-parse", "HEAD").strip()
+            d = git_ops.commit_hunks(repo, merge, "img.png")
+            self.assertEqual(d["kind"], "image")
+            self.assertTrue(d["binary"])
+            self.assertEqual(d["old_size"], len(a))
+            self.assertEqual(d["new_size"], len(b))
+
     def test_git_block_stage_and_unstage(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

@@ -436,6 +436,116 @@ class GitOpsTests(unittest.TestCase):
             self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "hello\n")
             self.assertTrue(saved["sha"])
 
+    def test_image_hunks_expose_kind_and_sides(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            a = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            b = b"\x89PNG\r\n\x1a\n" + b"B" * 40
+            (repo / "img.png").write_bytes(a)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "img")
+            (repo / "img.png").write_bytes(b)
+            d = git_ops.file_hunks(repo, "img.png", "unstaged")
+            self.assertEqual(d["kind"], "image")
+            self.assertEqual(d["mime"], "image/png")
+            self.assertTrue(d["binary"])
+            self.assertEqual(d["hunks"], [])
+            self.assertEqual(d["old_size"], len(a))
+            self.assertEqual(d["new_size"], len(b))
+            self.assertFalse(d["old_lfs"])
+            self.assertFalse(d["new_lfs"])
+
+    def test_deleted_image_stays_binary(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            data = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            (repo / "img.png").write_bytes(data)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "img")
+            (repo / "img.png").unlink()
+            d = git_ops.file_hunks(repo, "img.png", "unstaged")
+            self.assertEqual(d["kind"], "image")
+            self.assertTrue(d["binary"])
+            self.assertEqual(d["hunks"], [])
+            self.assertEqual(d["old_size"], len(data))
+            self.assertIsNone(d["new_size"])
+
+    def test_staged_deleted_image_stays_binary(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            data = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            (repo / "img.png").write_bytes(data)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "img")
+            git(repo, "rm", "-q", "img.png")
+            d = git_ops.file_hunks(repo, "img.png", "staged")
+            self.assertEqual(d["kind"], "image")
+            self.assertTrue(d["binary"])
+            self.assertEqual(d["hunks"], [])
+            self.assertEqual(d["old_size"], len(data))
+            self.assertIsNone(d["new_size"])
+
+    def test_lfs_pointer_side(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            data = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n"
+            (repo / "img.png").write_bytes(data)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "img")
+            (repo / "img.png").write_bytes(pointer)
+            d = git_ops.file_hunks(repo, "img.png", "unstaged")
+            self.assertEqual(d["kind"], "image")
+            self.assertTrue(d["binary"])
+            self.assertFalse(d["old_lfs"])
+            self.assertTrue(d["new_lfs"])
+            self.assertEqual(d["old_size"], len(data))
+            self.assertEqual(d["new_size"], len(pointer))
+
+    def test_both_lfs_pointers_are_lfs(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            first = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n"
+            second = b"version https://git-lfs.github.com/spec/v1\noid sha256:def\nsize 13\n"
+            (repo / "img.png").write_bytes(first)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "pointer")
+            (repo / "img.png").write_bytes(second)
+            d = git_ops.file_hunks(repo, "img.png", "unstaged")
+            self.assertEqual(d["kind"], "lfs")
+            self.assertTrue(d["binary"])
+            self.assertTrue(d["old_lfs"])
+            self.assertTrue(d["new_lfs"])
+
+    def test_svg_hunks_remain_text(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            one = "<svg xmlns='http://www.w3.org/2000/svg'><rect width='1' height='1'/></svg>"
+            two = "<svg xmlns='http://www.w3.org/2000/svg'><rect width='2' height='2'/></svg>"
+            (repo / "icon.svg").write_text(one, encoding="utf-8")
+            git(repo, "add", "icon.svg")
+            git(repo, "commit", "-q", "-m", "svg")
+            (repo / "icon.svg").write_text(two, encoding="utf-8")
+            d = git_ops.file_hunks(repo, "icon.svg", "unstaged")
+            self.assertEqual(d["kind"], "svg")
+            self.assertEqual(d["mime"], "image/svg+xml")
+            self.assertFalse(d["binary"])
+            self.assertTrue(d["hunks"])
+
+    def test_renamed_image_shows_new_side(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            data = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            (repo / "a.png").write_bytes(data)
+            git(repo, "add", "a.png")
+            git(repo, "commit", "-q", "-m", "img")
+            git(repo, "mv", "a.png", "b.png")
+            d = git_ops.file_hunks(repo, "b.png", "staged")
+            self.assertEqual(d["kind"], "image")
+            self.assertTrue(d["binary"])
+            self.assertIsNone(d["old_size"])
+            self.assertEqual(d["new_size"], len(data))
+
     def test_binary_file_is_not_text(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
@@ -453,6 +563,31 @@ class GitOpsTests(unittest.TestCase):
             git_ops.stage_paths(repo, ["bin.dat"], "unstage")
             staged = git(repo, "diff", "--cached", "--name-only")
             self.assertNotIn("bin.dat", staged)
+
+    def test_binary_hunks_expose_sizes(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "bin.dat").write_bytes(b"\x00" * 100)
+            unstaged = git_ops.file_hunks(repo, "bin.dat", "unstaged")
+            self.assertTrue(unstaged["binary"])
+            self.assertIsNone(unstaged["old_size"])
+            self.assertEqual(unstaged["new_size"], 100)
+
+            git_ops.stage_paths(repo, ["bin.dat"], "stage")
+            staged = git_ops.file_hunks(repo, "bin.dat", "staged")
+            self.assertIsNone(staged["old_size"])
+            self.assertEqual(staged["new_size"], 100)
+            git(repo, "commit", "-q", "-m", "add bin")
+            added = git(repo, "rev-parse", "HEAD").strip()
+            commit = git_ops.commit_hunks(repo, added, "bin.dat")
+            self.assertTrue(commit["binary"])
+            self.assertIsNone(commit["old_size"])
+            self.assertEqual(commit["new_size"], 100)
+
+            (repo / "bin.dat").write_bytes(b"\x00" * 250)
+            changed = git_ops.file_hunks(repo, "bin.dat", "unstaged")
+            self.assertEqual(changed["old_size"], 100)
+            self.assertEqual(changed["new_size"], 250)
 
     def test_stat_detects_external_change(self):
         with tempfile.TemporaryDirectory() as td:
