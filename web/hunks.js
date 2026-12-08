@@ -111,6 +111,7 @@
     const rowsIndex = new Map();
     let hunkActions = new Map();
     let imageByGroup = new Map();
+    let svgPreview = new Map();
 
     host.innerHTML = `<div class="hunks-view">
       <div class="hunks-toolbar" id="hunks-toolbar"></div>
@@ -200,6 +201,28 @@
       }
     }
 
+    function toggleSvgPreview(gi, btn) {
+      const host = scroll.querySelector(`[data-svg-group="${gi}"]`);
+      const g = groups[gi];
+      if (!host || !g) return;
+      const section = btn.closest(".hunk-group");
+      const showing = !host.classList.contains("hidden");
+      if (showing) {
+        const inst = svgPreview.get(gi);
+        if (inst) inst.destroy();
+        svgPreview.delete(gi);
+        host.classList.add("hidden");
+        btn.textContent = "预览";
+        if (section) section.querySelectorAll(".hunk").forEach((el) => el.classList.remove("hidden"));
+        return;
+      }
+      if (!window.GitImageDiff) return;
+      host.classList.remove("hidden");
+      if (section) section.querySelectorAll(".hunk").forEach((el) => el.classList.add("hidden"));
+      btn.textContent = "源码";
+      svgPreview.set(gi, window.GitImageDiff.mount(host, g));
+    }
+
     function render() {
       const parts = [];
       groups.forEach((g, gi) => {
@@ -211,6 +234,7 @@
             <span class="hunk-file" title="${esc(g.path)}">${esc(g.path)}</span>
             <span class="hunk-mode ${mode}">${MODE_LABEL[mode] || ""}</span>
             <span class="sp"></span>
+            ${g.kind === "svg" ? `<button class="link-btn hunk-svg-toggle" data-svg-toggle="${gi}">预览</button>` : ""}
             ${g.binary ? "" : `<span class="hint">${hunks.length} 处</span>`}
           </div>`);
         if (g.kind === "image") {
@@ -262,16 +286,24 @@
             parts.push(`</div></div>`);
           });
         }
+        if (g.kind === "svg") {
+          parts.push(`<div class="image-diff-host hidden" data-svg-group="${gi}"></div>`);
+        }
         parts.push(`</section>`);
       });
       scroll.innerHTML = parts.join("");
       imageByGroup.forEach((inst) => inst.destroy());
       imageByGroup = new Map();
+      svgPreview.forEach((inst) => inst.destroy());
+      svgPreview = new Map();
       scroll.querySelectorAll("[data-image-group]").forEach((el) => {
         const gi = Number(el.getAttribute("data-image-group"));
         if (groups[gi] && window.GitImageDiff) {
           imageByGroup.set(gi, window.GitImageDiff.mount(el, groups[gi]));
         }
+      });
+      scroll.querySelectorAll("[data-svg-toggle]").forEach((btn) => {
+        btn.onclick = () => toggleSvgPreview(Number(btn.getAttribute("data-svg-toggle")), btn);
       });
       indexRows();
       refreshActions();
@@ -477,6 +509,8 @@
       destroy: () => {
         imageByGroup.forEach((inst) => inst.destroy());
         imageByGroup.clear();
+        svgPreview.forEach((inst) => inst.destroy());
+        svgPreview.clear();
         document.removeEventListener("mouseup", endDrag);
         window.removeEventListener(WRAP_EVENT, onWrapEvent);
         window.removeEventListener("storage", onStorage);

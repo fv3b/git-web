@@ -43,3 +43,10 @@ test("animated formats use the first frame", () => {
   assert.equal(isAnimatedPath("a.avif"), true);
   assert.equal(isAnimatedPath("a.png"), false);
 });
+
+test("formatKind and sideState handle SVG/LFS", () => {
+  assert.equal(formatKind({ kind: "svg", path: "icon.svg" }), "SVG");
+  assert.equal(formatKind({ kind: "lfs", path: "photo.png" }), "LFS");
+  assert.deepEqual(sideState({ old_size: 130, new_size: 4, old_lfs: true }), { old: false, new: true });
+  assert.deepEqual(sideState({ old_size: 130, new_size: 200, old_lfs: true, new_lfs: true }), { old: false, new: false });
+});

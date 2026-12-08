@@ -489,7 +489,7 @@ class GitOpsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
             data = b"\x89PNG\r\n\x1a\n" + b"A" * 32
-            pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n"
+            pointer = b"\xef\xbb\xbfversion https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 12\n"
             (repo / "img.png").write_bytes(data)
             git(repo, "add", "img.png")
             git(repo, "commit", "-q", "-m", "img")

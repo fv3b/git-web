@@ -191,7 +191,7 @@
       }
       if (sides.old && old.width) return `${old.width}×${old.height}`;
       if (sides.new && now.width) return `${now.width}×${now.height}`;
-      return sides.old || sides.new ? "读取尺寸…" : "";
+      return (sides.old || sides.new) && !oversized ? "读取尺寸…" : "";
     }
 
     function sizesText() {

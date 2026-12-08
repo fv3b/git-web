@@ -394,7 +394,11 @@ def mime_for_data(data: bytes, rel: str) -> str:
 
 
 def _is_lfs_pointer(data: bytes | None) -> bool:
-    return bool(data) and data.startswith(LFS_POINTER_PREFIX)
+    if not data:
+        return False
+    if data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    return data.startswith(LFS_POINTER_PREFIX)
 
 
 def _git_blob_bytes(repo: Path, spec: str) -> bytes | None:
