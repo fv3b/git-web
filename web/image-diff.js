@@ -190,7 +190,10 @@
       host.innerHTML = unavailableHtml(group);
       return { destroy: () => { host.innerHTML = ""; } };
     }
-    const sides = sideState(group);
+    const preview = !!group.preview;
+    const sides = preview
+      ? { old: false, new: group.new_size != null }
+      : sideState(group);
     const oversized = (
       (group.old_size != null && group.old_size > MAX_INLINE_BYTES)
       || (group.new_size != null && group.new_size > MAX_INLINE_BYTES)
@@ -198,7 +201,7 @@
     const saved = storedMode();
     const state = {
       group,
-      mode: saved === "diff" ? "side" : saved,
+      mode: preview ? "side" : (saved === "diff" ? "side" : saved),
       old: { width: 0, height: 0, failed: false, failedMessage: "", source: null, sourcePromise: null },
       new: { width: 0, height: 0, failed: false, failedMessage: "", source: null, sourcePromise: null },
       destroyed: false,
@@ -260,6 +263,10 @@
     }
 
     function updateNote() {
+      if (preview) {
+        noteEl.textContent = group.preview_note || "未改动";
+        return;
+      }
       if (state.mode === "diff") return;
       if (!sides.old && !sides.new) {
         noteEl.textContent = "";
@@ -276,10 +283,10 @@
 
     function paneHtml(side) {
       const isOld = side === "old";
-      const label = isOld ? "旧" : "新";
+      const label = preview ? "当前" : (isOld ? "旧" : "新");
       const lfs = isOld ? group.old_lfs : group.new_lfs;
       const added = group.status === "A" || group.status === "U" || group.status === "?";
-      const badge = !isOld && added ? "新增" : isOld && group.status === "D" ? "删除" : "";
+      const badge = preview ? "" : (!isOld && added ? "新增" : isOld && group.status === "D" ? "删除" : "");
       if (state[side].failed) {
         return `<figure class="image-diff-pane ${side}">
           <figcaption><span class="image-diff-label">${label}</span>${badge ? `<span class="image-diff-badge">${badge}</span>` : ""}</figcaption>
@@ -639,6 +646,12 @@
     }
 
     function renderModes() {
+      if (preview) {
+        modesEl.innerHTML = "";
+        modesEl.classList.add("hidden");
+        return;
+      }
+      modesEl.classList.remove("hidden");
       const modes = [
         { id: "side", label: "并排" },
         { id: "swipe", label: "滑动" },

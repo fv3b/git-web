@@ -63,11 +63,11 @@
           <div class="editor-toolbar">
             <div id="doc-tabs" class="doc-tabs"></div>
             <span class="sp"></span>
-            <span class="hint">差异</span>
+            <span class="hint" id="diff-label">差异</span>
             <span class="diff-switch" id="diff-switch">
               <button data-dv="all" class="on">全部</button><button data-dv="unstaged">未暂存</button><button data-dv="staged">暂存</button>
             </span>
-            <label class="toolbar-check" title="打开文件时自动滚动到第一处改动">
+            <label class="toolbar-check" id="auto-reveal-label" title="打开文件时自动滚动到第一处改动">
               <input type="checkbox" id="auto-reveal"> 自动滚动到改动
             </label>
             <button id="btn-save" class="btn small">保存</button>
@@ -389,6 +389,7 @@
       renderTree();
       modeButtons();
       layoutUi();
+      syncDiffControls();
     }
 
     function renderTabs() {
@@ -464,6 +465,7 @@
       if (tab && tab.editor) tab.editor.setDiffView(state.diffView);
       if (path && state.layout === "tree") revealPath(path);
       syncActiveRow();
+      syncDiffControls();
     }
 
     function fileKindBadge(f) {
@@ -479,9 +481,30 @@
       return (f && f.kind) || (window.GitImageDiff ? window.GitImageDiff.kindForPath(path) : null);
     }
 
+    function isCleanPath(path) {
+      const f = state.files.find((x) => x.path === path);
+      return !!(f && !f.status);
+    }
+
+    function previewNoteFor(path) {
+      const f = state.files.find((x) => x.path === path);
+      return f && f.ignored ? "Git 忽略" : "未改动";
+    }
+
     function largeTextFor(path) {
       const f = state.files.find((x) => x.path === path);
       return !!(f && f.large_text);
+    }
+
+    function syncDiffControls() {
+      const tab = state.tabs.find((t) => t.path === state.active);
+      const clean = !!(tab && isCleanPath(tab.path));
+      const diffable = !!tab && !clean && tab.kind !== "large_text"
+        && tab.kind !== "pdf" && tab.kind !== "lfs";
+      $("diff-label").classList.toggle("hidden", !diffable);
+      $("diff-switch").classList.toggle("hidden", !diffable);
+      const auto = diffable && (tab.kind == null || tab.kind === "svg");
+      $("auto-reveal-label").classList.toggle("hidden", !auto);
     }
 
     function mountTextEditor(host, path, tab) {
@@ -524,7 +547,10 @@
             return;
           }
           host.innerHTML = "";
-          inst = window.GitImageDiff.mount(host, imageGroup(d, path, mode));
+          const group = imageGroup(d, path, mode);
+          group.preview = isCleanPath(path);
+          if (group.preview) group.preview_note = previewNoteFor(path);
+          inst = window.GitImageDiff.mount(host, group);
         } catch (e) {
           if (my === token) host.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
         }
@@ -532,6 +558,7 @@
       load();
       return {
         setDiffView(v) {
+          if (isCleanPath(path)) return;
           const next = v === "staged" ? "staged" : v === "unstaged" ? "unstaged" : "all";
           if (next === mode) return;
           mode = next;
@@ -676,6 +703,7 @@
           state.selAnchor = null;
           renderTabs();
           syncActiveRow();
+          syncDiffControls();
           window.GitWeb.setDirty(false);
         }
       } else renderTabs();
