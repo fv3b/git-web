@@ -420,19 +420,23 @@
       if (e) e.stopPropagation();
       openFolder(state.repo);
     };
-    repoName.title = "点击打开仓库所在文件夹";
-    repoName.onclick = openRepoFolder;
+    const copyRepoPath = (e) => {
+      if (e) { e.preventDefault(); e.stopPropagation(); }
+      if (window.GitCtx) GitCtx.copy(state.repo);
+    };
+    repoName.title = "点击复制仓库路径；右键打开菜单";
+    repoName.onclick = copyRepoPath;
     repoPath.textContent = state.repo;
-    repoPath.title = "点击打开仓库所在文件夹";
-    if (repoPath.__openFolderHandler) {
-      repoPath.removeEventListener("click", repoPath.__openFolderHandler, true);
+    repoPath.title = "点击复制仓库路径；右键打开菜单";
+    if (repoPath.__copyHandler) {
+      repoPath.removeEventListener("click", repoPath.__copyHandler, true);
     }
     const repoClick = (e) => {
       e.preventDefault();
       e.stopImmediatePropagation();
-      openFolder(state.repo);
+      if (window.GitCtx) GitCtx.copy(state.repo);
     };
-    repoPath.__openFolderHandler = repoClick;
+    repoPath.__copyHandler = repoClick;
     repoPath.addEventListener("click", repoClick, true);
     repoPath.oncopy = (e) => e.preventDefault();
     if (repoFolder) {
