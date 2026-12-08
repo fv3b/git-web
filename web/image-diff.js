@@ -358,9 +358,16 @@
         return;
       }
       stage.innerHTML = `<div class="image-diff-side${panes.length === 1 ? " single" : ""}">${panes.join("")}</div>`;
+      syncSideLayout();
       if (sides.old) loadSide("old");
       if (sides.new) loadSide("new");
       updateNote();
+    }
+
+    function syncSideLayout() {
+      const side = stage.querySelector(".image-diff-side");
+      if (!side) return;
+      side.classList.toggle("narrow", stage.clientWidth < 560);
     }
 
     function overlayImage(side, extra) {
@@ -446,6 +453,7 @@
 
     function onResize() {
       syncOverlayWidth();
+      syncSideLayout();
     }
 
     function renderOverlay(mode) {
@@ -667,6 +675,7 @@
       state.destroyed = true;
       state.diffToken++;
       clearTimeout(state.diffTimer);
+      if (resizeObserver) resizeObserver.disconnect();
       window.removeEventListener("resize", onResize);
       for (const side of ["old", "new"]) {
         try { state[side].source?.close(); } catch (e) {}
@@ -683,6 +692,10 @@
       return { destroy };
     }
 
+    const resizeObserver = typeof ResizeObserver !== "undefined"
+      ? new ResizeObserver(onResize)
+      : null;
+    if (resizeObserver) resizeObserver.observe(stage);
     window.addEventListener("resize", onResize);
     render();
     return { destroy };

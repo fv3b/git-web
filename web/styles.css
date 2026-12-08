@@ -420,6 +420,8 @@ body.split-dragging { cursor: col-resize; user-select: none; }
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 .image-diff-side { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; align-items: flex-start; }
+.image-diff-side.narrow { flex-direction: column; }
+.image-diff-side.narrow .image-diff-pane { flex-basis: auto; width: 100%; }
 .image-diff-pane { flex: 1 1 260px; min-width: 0; margin: 0; border: 1px solid var(--soft-line); border-radius: 4px; background: var(--card); overflow: hidden; }
 .image-diff-pane.single { flex-basis: 100%; }
 .image-diff-pane.lfs { border-style: dashed; }
