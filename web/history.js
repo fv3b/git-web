@@ -5,6 +5,38 @@
   const esc = window.esc;
   const LS_DETAIL = "git-web.historyDetailH";
   const LS_META = "git-web.historyMetaH";
+  const LS_COLS = "git-web.historyCols";
+  const DEFAULT_COLS = { graph: 0, date: 150, author: 160, hash: 88 };
+
+  function loadCols() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_COLS) || "null");
+      if (!saved || typeof saved !== "object") return { ...DEFAULT_COLS };
+      const num = (key, fallback, min, max) => {
+        const value = Number(saved[key]);
+        return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+      };
+      return {
+        graph: Math.max(0, Number(saved.graph) || 0),
+        date: num("date", DEFAULT_COLS.date, 90, 300),
+        author: num("author", DEFAULT_COLS.author, 60, 300),
+        hash: num("hash", DEFAULT_COLS.hash, 60, 160),
+      };
+    } catch (error) {
+      return { ...DEFAULT_COLS };
+    }
+  }
+
+  function saveCols(cols) {
+    try {
+      localStorage.setItem(LS_COLS, JSON.stringify({
+        graph: cols.graph || 0,
+        date: cols.date,
+        author: cols.author,
+        hash: cols.hash,
+      }));
+    } catch (error) { /* storage may be unavailable */ }
+  }
 
   function mount(root, repo, info, pathFilter, options) {
     const opts = options || {};
@@ -18,6 +50,9 @@
       detailH: window.GitSplit ? GitSplit.num(LS_DETAIL, 250) : 250,
       metaH: window.GitSplit ? GitSplit.num(LS_META, 42) : 42,
       sideW: window.GitSplit ? GitSplit.num("git-web.historySideW", 42) : 42,
+      cols: loadCols(),
+      laneW: 160,
+      currentCols: null,
     };
     root.innerHTML = `
       <div class="history embedded">
@@ -57,6 +92,7 @@
     detail.style.height = state.detailH + "px";
     detail.style.setProperty("--meta-h", state.metaH + "%");
     detail.style.setProperty("--history-side-w", state.sideW + "%");
+    bindColumnResizers();
 
     function currentBranch() {
       return ((window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {}).branch || "";
@@ -127,7 +163,8 @@
     }
 
     function uncommittedRow(lane) {
-      const x = 16 + (lane || 0) * 14;
+      const step = (window.GitGraph && window.GitGraph.LANE_STEP) || 13;
+      const x = 16 + (lane || 0) * step;
       const w = Math.max(32, x + 16);
       return `<div class="commit-row uncommitted" data-hash="__worktree__" title="点击回到文件状态">
         <div class="col-graph"><svg width="${w}" height="28" viewBox="0 0 ${w} 28" aria-hidden="true">
@@ -141,11 +178,109 @@
       </div>`;
     }
 
+    function applyColumnWidths() {
+      const wrap = root.querySelector(".commit-table-wrap");
+      if (!wrap) return;
+      const lane = Math.max(32, state.laneW || 32);
+      const available = wrap.clientWidth || 0;
+      const date = Math.max(90, Math.min(300, Number(state.cols.date) || DEFAULT_COLS.date));
+      const author = Math.max(60, Math.min(300, Number(state.cols.author) || DEFAULT_COLS.author));
+      const hash = Math.max(60, Math.min(160, Number(state.cols.hash) || DEFAULT_COLS.hash));
+      const graph = Math.max(40, Number(state.cols.graph) || lane);
+      const desc = Math.max(220, available - graph - date - author - hash);
+      wrap.style.setProperty("--graph-width", `${graph}px`);
+      wrap.style.setProperty("--history-desc-w", `${desc}px`);
+      wrap.style.setProperty("--history-date-w", `${date}px`);
+      wrap.style.setProperty("--history-author-w", `${author}px`);
+      wrap.style.setProperty("--history-hash-w", `${hash}px`);
+      const head = root.querySelector(".commit-head");
+      if (head) head.style.width = `${graph + desc + date + author + hash}px`;
+      state.cols.date = date;
+      state.cols.author = author;
+      state.cols.hash = hash;
+      state.currentCols = { graph, desc, date, author, hash, lane, available };
+    }
+
+    function resizeBoundary(kind, delta, start) {
+      if (!start) return;
+      const step = (value, min, max) => Math.max(min, Math.min(max, value));
+      if (kind === "graph") {
+        const graph = step(start.graph + delta, 40, start.graph + start.desc - 220);
+        state.cols.graph = graph;
+      } else if (kind === "desc") {
+        const desc = step(start.desc + delta, 220, start.desc + start.date - 90);
+        state.cols.date = start.date - (desc - start.desc);
+      } else if (kind === "date") {
+        const date = step(start.date + delta, 90, start.date + start.author - 60);
+        state.cols.date = date;
+        state.cols.author = start.author - (date - start.date);
+      } else if (kind === "author") {
+        const author = step(start.author + delta, 60, start.author + start.hash - 60);
+        state.cols.author = author;
+        state.cols.hash = start.hash - (author - start.author);
+      }
+      applyColumnWidths();
+    }
+
+    function bindColumnResizers() {
+      const head = root.querySelector(".commit-head");
+      if (!head) return;
+      const definitions = [
+        { kind: "graph", label: "图" },
+        { kind: "desc", label: "说明" },
+        { kind: "date", label: "日期" },
+        { kind: "author", label: "作者" },
+      ];
+      for (const def of definitions) {
+        const cell = head.querySelector(`.col-${def.kind}`);
+        if (!cell) continue;
+        const handle = document.createElement("span");
+        handle.className = "col-resizer";
+        handle.dataset.col = def.kind;
+        handle.tabIndex = 0;
+        handle.setAttribute("role", "separator");
+        handle.setAttribute("aria-orientation", "vertical");
+        handle.setAttribute("aria-label", `调整${def.label}列宽`);
+        handle.title = `拖动调整${def.label}列宽；双击恢复默认`;
+        handle.addEventListener("pointerdown", (event) => {
+          if (event.button !== 0 || !state.currentCols) return;
+          event.preventDefault();
+          const start = { ...state.currentCols };
+          const startX = event.clientX;
+          handle.classList.add("dragging");
+          try { handle.setPointerCapture(event.pointerId); } catch (error) {}
+          const move = (ev) => resizeBoundary(def.kind, ev.clientX - startX, start);
+          const finish = () => {
+            handle.classList.remove("dragging");
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", finish);
+            window.removeEventListener("pointercancel", finish);
+            saveCols(state.cols);
+          };
+          window.addEventListener("pointermove", move);
+          window.addEventListener("pointerup", finish);
+          window.addEventListener("pointercancel", finish);
+        });
+        handle.addEventListener("keydown", (event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const delta = (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 30 : 10);
+          resizeBoundary(def.kind, delta, state.currentCols ? { ...state.currentCols } : null);
+          saveCols(state.cols);
+        });
+        handle.addEventListener("dblclick", () => {
+          state.cols = { ...DEFAULT_COLS };
+          applyColumnWidths();
+          saveCols(state.cols);
+        });
+        cell.appendChild(handle);
+      }
+    }
+
     function render() {
       const layout = window.GitGraph.layoutLanes(state.commits);
       const visible = Math.min(state.visible, state.commits.length);
-      const tableWrap = root.querySelector(".commit-table-wrap");
-      if (tableWrap) tableWrap.style.setProperty("--graph-width", layout.width + "px");
+      state.laneW = layout.width;
       const showUncommitted = state.dirtyCount > 0 && !state.path && !state.q;
       body.classList.toggle("has-uncommitted", showUncommitted);
       const svg = window.GitGraph.renderSvg(layout, visible);
@@ -163,6 +298,8 @@
       }
       const firstLane = layout.rows.length ? layout.rows[0].lane : 0;
       body.innerHTML = `<div class="commit-graph">${svg}</div>` + (showUncommitted ? uncommittedRow(firstLane) : "") + rows.join("");
+      applyColumnWidths();
+      if (!state.currentCols || !state.currentCols.available) requestAnimationFrame(applyColumnWidths);
       for (const row of body.querySelectorAll(".commit-row")) {
         const hash = row.getAttribute("data-hash");
         row.onclick = () => {
@@ -447,6 +584,7 @@
         { label: "在此打标签…", run: () => tagAt(hash) },
         null,
         { label: "复制提交号", run: () => GitCtx.copy(hash) },
+        { label: "复制短提交号", run: () => GitCtx.copy(hash.slice(0, 7)) },
         { label: "复制提交说明", run: () => GitCtx.copy(commit ? commit.subject : "") },
         null,
         { label: "重置当前分支到此次提交…", danger: true, run: () => resetMenu(hash) },
@@ -577,8 +715,15 @@
         detail.style.height = max + "px";
       }
     }
-    requestAnimationFrame(clampDetail);
-    window.addEventListener("resize", clampDetail);
+    const onWindowResize = () => {
+      clampDetail();
+      applyColumnWidths();
+    };
+    requestAnimationFrame(() => {
+      clampDetail();
+      applyColumnWidths();
+    });
+    window.addEventListener("resize", onWindowResize);
 
     root.__refresh = () => { updateChips(); return reset(); };
     root.__setPath = (path) => { setPath(path); };
@@ -586,7 +731,7 @@
     root.__clearFilters = () => clearFilters();
     root.__destroy = () => {
       clearTimeout(timer);
-      window.removeEventListener("resize", clampDetail);
+      window.removeEventListener("resize", onWindowResize);
       destroyHunks();
     };
 
