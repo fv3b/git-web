@@ -35,7 +35,7 @@
       autoReveal: readBool(LS_AUTO_REVEAL, true),
       ignoredTruncated: false,
       openDirs: new Set(), closedDirs: new Set(),
-      diffView: "all", clickTimer: null, pendingPath: null,
+      diffView: "all",
     };
     const svgTabs = new Set();
     root.innerHTML = `
@@ -182,26 +182,16 @@
         const additive = e.ctrlKey || e.metaKey;
         const range = e.shiftKey;
         if (additive || range) {
-          if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
           selectRow(f.path, additive, range);
           return;
         }
-        if (state.pendingPath === f.path && state.clickTimer) {
-          clearTimeout(state.clickTimer);
-          state.clickTimer = null;
-          state.pendingPath = null;
-          const current = [...$("file-tree").querySelectorAll(".file-row")].find((x) => x.dataset.path === f.path);
-          if (current) startRename(f.path, current);
-          return;
-        }
-        if (state.clickTimer) clearTimeout(state.clickTimer);
         selectRow(f.path, false, false);
-        state.pendingPath = f.path;
-        state.clickTimer = setTimeout(() => {
-          state.clickTimer = null;
-          state.pendingPath = null;
-          openFile(f.path, false);
-        }, 320);
+        openFile(f.path, false);
+      };
+      row.ondblclick = (e) => {
+        if (e.target.closest("button") || !e.target.closest(".fname")) return;
+        e.preventDefault();
+        startRename(f.path, row);
       };
       row.oncontextmenu = (e) => {
         e.preventDefault();
@@ -210,7 +200,6 @@
       };
       if (state.layout === "tree") {
         row.addEventListener("dragstart", (e) => {
-          if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
           if (!state.selected.has(f.path)) {
             state.selected.clear();
             state.selected.add(f.path);
@@ -331,7 +320,6 @@
         body.appendChild(renderNode(child, dirPath, depth + 1));
         head.draggable = true;
         head.addEventListener("dragstart", (e) => {
-          if (state.clickTimer) { clearTimeout(state.clickTimer); state.clickTimer = null; state.pendingPath = null; }
           e.dataTransfer.setData("text/plain", JSON.stringify({ move: [dirPath], dir: true }));
           e.dataTransfer.effectAllowed = "move";
         });
@@ -1059,7 +1047,6 @@
     root.__open = (path) => { if (path) openFile(path); };
 
     root.__destroy = () => {
-      if (state.clickTimer) clearTimeout(state.clickTimer);
       if (toolbarObserver) toolbarObserver.disconnect();
       else window.removeEventListener("resize", updateToolbarCompact);
       window.removeEventListener("storage", onStorageLayout);
