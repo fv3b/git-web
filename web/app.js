@@ -364,8 +364,9 @@
 
   function openFolder(repo) {
     if (!repo) return;
-    post("/api/open-folder", { repo }).catch((err) =>
-      toast("打开文件夹失败：" + err.message, "err"));
+    post("/api/open-folder", { repo })
+      .then(() => toast("已打开文件夹"))
+      .catch((err) => toast("打开文件夹失败：" + err.message, "err"));
   }
 
   function showRemoteUrls() {
@@ -413,9 +414,24 @@
     head.classList.remove("hidden");
     $("repo-name").textContent = state.info.name || state.repo;
     const repoPath = $("repo-path");
+    const repoName = $("repo-name");
+    const repoFolder = $("repo-folder");
+    const openRepoFolder = (e) => {
+      if (e) e.stopPropagation();
+      openFolder(state.repo);
+    };
+    repoName.title = "点击打开仓库所在文件夹";
+    repoName.onclick = openRepoFolder;
     repoPath.textContent = state.repo;
     repoPath.title = "点击打开仓库所在文件夹";
-    repoPath.onclick = () => openFolder(state.repo);
+    repoPath.onclick = openRepoFolder;
+    repoPath.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRepoFolder(e); }
+    };
+    if (repoFolder) {
+      repoFolder.title = "打开仓库所在文件夹";
+      repoFolder.onclick = openRepoFolder;
+    }
     $("repo-branch").textContent = state.info.detached ? `detached at ${state.info.branch}` : state.info.branch;
     const badges = $("repo-badges");
     if (badges) {
@@ -449,7 +465,7 @@
       <div class="home-card">
         <button class="theme-btn home-theme" data-theme-toggle type="button" title="切换到夜间模式" aria-label="切换夜间模式" aria-pressed="false">夜</button>
         <h1>Git 工作台</h1>
-        <p class="hint">打开一个本地仓库；每个网页标签可以打开不同仓库。</p>
+        <p class="hint">打开一个本地仓库；输入框留空时点「打开」可直接选择文件夹，每个网页标签可打开不同仓库。</p>
         <div class="home-row">
           <input id="home-path" placeholder="C:\\path\\to\\repo" autocomplete="off">
           <button id="home-open" class="btn primary">打开</button>
@@ -478,13 +494,34 @@
       row.append(main, open);
       list.appendChild(row);
     }
-    const open = () => {
-      const p = $("home-path").value.trim();
-      if (!p) return;
+    let pickingHome = false;
+    const openHome = async () => {
+      let p = $("home-path").value.trim();
+      if (!p) {
+        if (pickingHome) return;
+        const btn = $("home-open");
+        pickingHome = true;
+        btn.disabled = true;
+        btn.textContent = "选择中…";
+        try {
+          const picked = await post("/api/pick-folder", { initial: recent()[0] || "" });
+          p = String(picked.path || "").trim();
+          if (!p) return;
+          $("home-path").value = p;
+          navigate({ repo: p, view: "git", tab: "status", path: "" });
+        } catch (err) {
+          toast("打开文件夹选择器失败：" + err.message, "err");
+        } finally {
+          pickingHome = false;
+          btn.disabled = false;
+          btn.textContent = "打开";
+        }
+        return;
+      }
       navigate({ repo: p, view: "worktree", tab: "status", path: "" });
     };
-    $("home-open").onclick = open;
-    $("home-path").addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+    $("home-open").onclick = openHome;
+    $("home-path").addEventListener("keydown", (e) => { if (e.key === "Enter") openHome(); });
     $("app-head").classList.add("hidden");
     applyTheme(getTheme(), { notify: false });
   }
