@@ -105,9 +105,15 @@ def status(repo: Path) -> dict:
             continue
         x, y = xy[0], xy[1]
         if x not in (" ", "?"):
-            staged.append({"path": e["path"], "status": _status_code(xy)})
+            item = {"path": e["path"], "status": _status_code(xy)}
+            if e["old_path"]:
+                item["old_path"] = e["old_path"]
+            staged.append(item)
         if y not in (" ", "?"):
-            unstaged.append({"path": e["path"], "status": _status_code(xy)})
+            item = {"path": e["path"], "status": _status_code(xy)}
+            if e["old_path"]:
+                item["old_path"] = e["old_path"]
+            unstaged.append(item)
     branch = ""
     detached = False
     try:
@@ -796,7 +802,22 @@ def stage_paths(repo: Path, paths: list[str], mode: str) -> dict:
                 _align_work_eol(repo, rel, _canonical_eol(repo, rel))
         run_git_text(repo, ["add", "--", *paths])
     elif mode == "unstage":
-        run_git_text(repo, ["reset", "-q", "--", *paths])
+        # A staged rename is one row in the UI, but the index holds a deletion
+        # plus an addition. Reset both paths so one click unstages the whole move.
+        old_paths = {
+            e["path"]: e["old_path"]
+            for e in _parse_status(repo)
+            if e["old_path"]
+        }
+        targets: list[str] = []
+        for rel in paths:
+            if rel not in targets:
+                targets.append(rel)
+            old = old_paths.get(rel)
+            if old and old not in targets:
+                targets.append(old)
+        run_git_text(repo, ["reset", "-q", "--", *targets])
+        paths = targets
     else:
         raise ApiError(400, "bad_mode", "mode 只能是 stage 或 unstage")
     return {"paths": paths, "mode": mode}

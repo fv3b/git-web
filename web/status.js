@@ -128,7 +128,7 @@
       const row = document.createElement("div");
       row.className = "status-file-row" + (state.sel.has(key) ? " on" : "");
       row.draggable = true;
-      row.title = f.path;
+      row.title = f.old_path ? `${f.old_path} → ${f.path}` : f.path;
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
       row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}

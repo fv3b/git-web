@@ -770,6 +770,19 @@ class GitOpsTests(unittest.TestCase):
             self.assertNotIn(".secret", git_ops.tree(repo).dirs)
             self.assertIn(".secret", git_ops.tree(repo, include_hidden=True).dirs)
 
+    def test_unstage_rename_resets_both_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.rename_file(repo, "a.txt", "b.txt")
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"][0]["status"], "R")
+            self.assertEqual(st["staged"][0]["old_path"], "a.txt")
+            git_ops.stage_paths(repo, ["b.txt"], "unstage")
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"], [])
+            unstaged = {f["path"]: f["status"] for f in st["unstaged"]}
+            self.assertEqual(unstaged, {"a.txt": "D", "b.txt": "U"})
+
     def test_rename_tracked_uses_git_mv(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
