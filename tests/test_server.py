@@ -211,6 +211,19 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["results"][0]["line"], 3)
 
+    def test_git_init(self):
+        plain = Path(self.td.name) / "plain"
+        plain.mkdir()
+        status, data = self.srv.request(
+            "/api/git-init", method="POST", body={"path": str(plain)},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["initialized"])
+        status, data = self.srv.request(f"/api/repo?repo={self.q(plain)}")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["branch"], "main")
+        self.assertEqual(data["remotes"], [])
+
     def test_bad_repo(self):
         status, data = self.srv.request("/api/repo?repo=../nope")
         self.assertIn(status, (400, 404))

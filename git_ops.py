@@ -141,6 +141,36 @@ def status(repo: Path) -> dict:
     }
 
 
+def init_repo(raw_path: str | None) -> dict:
+    if not raw_path or not str(raw_path).strip():
+        raise ApiError(400, "path_required", "缺少目录路径")
+    p = Path(str(raw_path)).expanduser()
+    if not p.exists():
+        raise ApiError(404, "path_not_found", f"路径不存在：{p}")
+    if not p.is_dir():
+        raise ApiError(400, "not_a_dir", f"不是目录：{p}")
+    p = p.resolve()
+    if p.parent == p:
+        raise ApiError(400, "refuse_root", "不能在磁盘根目录创建仓库")
+    try:
+        top = run_git_text(p, ["rev-parse", "--show-toplevel"]).strip()
+        root = Path(top).resolve()
+        return {"path": str(root), "initialized": False, "existing": True}
+    except ApiError:
+        pass
+    try:
+        is_bare = run_git_text(p, ["rev-parse", "--is-bare-repository"]).strip() == "true"
+    except ApiError:
+        is_bare = False
+    if is_bare:
+        raise ApiError(400, "bare_repo", "这是 bare 仓库，不能直接编辑工作树")
+    try:
+        run_git_text(p, ["init", "-b", "main"])
+    except ApiError as exc:
+        raise ApiError(400, "init_failed", f"初始化失败：{exc.message}") from exc
+    return {"path": str(p), "initialized": True, "branch": "main"}
+
+
 def repo_info(repo: Path) -> dict:
     st = status(repo)
     try:

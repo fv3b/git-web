@@ -10,7 +10,7 @@ from unittest import mock
 from helpers import git, make_repo
 
 import git_ops
-from paths import ApiError
+from paths import ApiError, resolve_repo
 
 
 class GitOpsTests(unittest.TestCase):
@@ -531,6 +531,35 @@ class GitOpsTests(unittest.TestCase):
             found = git_ops.text_search(repo, "min.txt", "second")
             self.assertTrue(found["truncated"])
             self.assertEqual(found["results"], [])
+
+    def test_init_repo_and_empty_repo(self):
+        with tempfile.TemporaryDirectory() as td:
+            plain = Path(td) / "plain"
+            plain.mkdir()
+            res = git_ops.init_repo(str(plain))
+            self.assertTrue(res["initialized"])
+            self.assertTrue((plain / ".git").exists())
+            repo = resolve_repo(str(plain))
+            info = git_ops.repo_info(repo)
+            self.assertEqual(info["branch"], "main")
+            self.assertEqual(info["head"], "")
+            self.assertEqual(info["remotes"], [])
+            self.assertEqual(git_ops.status(repo)["staged"], [])
+            self.assertEqual(git_ops.log(repo)["commits"], [])
+            self.assertEqual(git_ops.tree(repo), [])
+            again = git_ops.init_repo(str(plain))
+            self.assertFalse(again["initialized"])
+            self.assertTrue(again["existing"])
+
+    def test_init_repo_reuses_parent_repo(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            child = repo / "child"
+            child.mkdir()
+            res = git_ops.init_repo(str(child))
+            self.assertTrue(res["existing"])
+            self.assertFalse((child / ".git").exists())
+            self.assertEqual(Path(res["path"]), repo.resolve())
 
     def test_deleted_image_stays_binary(self):
         with tempfile.TemporaryDirectory() as td:

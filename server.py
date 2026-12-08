@@ -69,6 +69,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/repo" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.repo_info(repo)}
+    if path == "/api/git-init" and method == "POST":
+        raw = data.get("path") or (query.get("path") or [None])[0]
+        return 200, {"ok": True, **git_ops.init_repo(raw)}
     if path == "/api/tree" and method == "GET":
         repo = _repo_from(data, query)
         hidden = (query.get("hidden") or ["0"])[0] in ("1", "true")
