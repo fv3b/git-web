@@ -2150,11 +2150,7 @@ def _ref_map(repo: Path) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for kind, key in (("branch", "local"), ("remote", "remote"), ("tag", "tags")):
         for item in r[key]:
-            ref = {"kind": kind, "name": item["name"]}
-            if kind == "tag":
-                ref["annotated"] = bool(item.get("annotated"))
-                ref["message"] = item.get("message", "")
-            out.setdefault(item["sha"], []).append(ref)
+            out.setdefault(item["sha"], []).append({"kind": kind, "name": item["name"]})
     return out
 
 

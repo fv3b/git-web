@@ -149,7 +149,6 @@
       currentCols: null,
       metaOpen: readMetaOpen(),
       metaFields: readMetaFields(),
-      expandedNoteTags: new Set(),
     };
     root.innerHTML = `
       <div class="history embedded">
@@ -897,7 +896,6 @@
     async function select(hash) {
       const token = ++state.selectToken;
       state.hunkToken++;
-      if (state.selected !== hash) state.expandedNoteTags.clear();
       state.selected = hash;
       state.files = [];
       state.selectedFiles.clear();
@@ -920,27 +918,6 @@
         const parentHtml = parents.length
           ? parents.map((p) => `<button type="button" class="parent-link" data-parent="${esc(p)}" title="切换到父提交 ${esc(p)}">${esc(p.slice(0, 7))}</button>`).join(" ")
           : "—";
-        const noteTags = state.metaFields.tags === false
-          ? []
-          : (d.refs || []).filter((r) => r.kind === "tag" && r.annotated);
-        const noteDetails = await Promise.all(noteTags.map(async (t) => {
-          let fullMessage = t.message || "";
-          try {
-            const detail = await get("/api/tag-detail", { repo, name: t.name });
-            fullMessage = detail.message || fullMessage;
-          } catch (error) { /* keep subject fallback */ }
-          return { name: t.name, message: fullMessage };
-        }));
-        if (token !== state.selectToken || state.selected !== hash) return;
-        const noteHtml = noteDetails.map((t) => {
-          const open = state.expandedNoteTags.has(t.name);
-          return `<div class="commit-note-tag${open ? " open" : ""}" data-note-tag="${esc(t.name)}">
-            <span class="ref-pill ref-tag">${esc(t.name)}</span>
-            <span class="commit-note-msg">${esc(t.message || "（无说明）")}</span>
-            <button type="button" class="link-btn commit-note-toggle">${open ? "收起" : "展开"}</button>
-          </div>`;
-        }).join("");
-        const noteClass = state.metaOpen ? " hidden" : "";
         const detailsClass = state.metaOpen ? "" : " hidden";
         meta.classList.toggle("details-open", state.metaOpen);
         meta.innerHTML = `
@@ -953,7 +930,6 @@
             <span class="sp"></span>
             <button type="button" class="link-btn commit-detail-toggle" aria-expanded="${state.metaOpen ? "true" : "false"}">${state.metaOpen ? "收起 ▴" : "详情 ▸"}</button>
           </div>
-          ${noteHtml ? `<div class="commit-note-tags${noteClass}">${noteHtml}</div>` : ""}
           <div class="commit-details${detailsClass}">
             <div class="hint meta-empty${META_FIELDS.some(([key]) => state.metaFields[key] !== false) ? " hidden" : ""}">未选择显示内容；右键可勾选</div>
             <div class="${metaFieldClass("hash")}" data-meta-field="hash"><b>提交号</b> <button type="button" class="hash-copy" title="复制完整提交号">${esc(d.hash)}</button></div>
@@ -971,44 +947,14 @@
         for (const parent of meta.querySelectorAll(".parent-link")) {
           parent.onclick = () => focusRef(parent.getAttribute("data-parent"), parent.textContent);
         }
-        const refreshNoteToggles = () => {
-          for (const row of meta.querySelectorAll(".commit-note-tag")) {
-            if (row.classList.contains("open")) continue;
-            const msg = row.querySelector(".commit-note-msg");
-            const btn = row.querySelector(".commit-note-toggle");
-            if (!msg || !btn) continue;
-            const text = msg.textContent || "";
-            const need = text.includes("\n") || msg.scrollWidth > msg.clientWidth + 1;
-            btn.classList.toggle("hidden", !need);
-          }
-        };
-        for (const row of meta.querySelectorAll(".commit-note-tag")) {
-          const name = row.getAttribute("data-note-tag");
-          const msg = row.querySelector(".commit-note-msg");
-          const btn = row.querySelector(".commit-note-toggle");
-          if (!btn) continue;
-          btn.onclick = () => {
-            const open = !row.classList.contains("open");
-            row.classList.toggle("open", open);
-            btn.textContent = open ? "收起" : "展开";
-            if (open) state.expandedNoteTags.add(name);
-            else state.expandedNoteTags.delete(name);
-          };
-        }
-        refreshNoteToggles();
         const details = meta.querySelector(".commit-details");
         const toggle = meta.querySelector(".commit-detail-toggle");
-        const noteBox = meta.querySelector(".commit-note-tags");
         toggle.onclick = () => {
           const open = details.classList.contains("hidden");
           state.metaOpen = open;
           writeMetaOpen(open);
           details.classList.toggle("hidden", !open);
           meta.classList.toggle("details-open", open);
-          if (noteBox) {
-            noteBox.classList.toggle("hidden", open);
-            if (!open) requestAnimationFrame(refreshNoteToggles);
-          }
           toggle.textContent = open ? "收起 ▴" : "详情 ▸";
           toggle.setAttribute("aria-expanded", String(open));
         };        meta.oncontextmenu = (e) => {

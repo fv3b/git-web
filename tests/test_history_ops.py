@@ -360,13 +360,6 @@ class HistoryOpsTests(unittest.TestCase):
             self.assertTrue(detail["annotated"])
             self.assertIn("long explanation", detail["message"])
             self.assertEqual(detail["tagger"], "Test User")
-            head = git(repo, "rev-parse", "HEAD").strip()
-            commit_tags = [
-                r for r in git_ops.commit_detail(repo, head)["refs"] if r["kind"] == "tag"
-            ]
-            note_ref = next(r for r in commit_tags if r["name"] == "v-note")
-            self.assertTrue(note_ref["annotated"])
-            self.assertEqual(note_ref["message"], "milestone")
 
             git(repo, "tag", "v-light")
             light = git_ops.tag_detail(repo, "v-light")
