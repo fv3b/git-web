@@ -124,6 +124,14 @@
         if (isBranch) {
           if (!isCurrent) items.push({ label: "切换到此分支", run: () => checkoutBranch(item.name) });
           items.push({ label: "定位到该分支最新提交", run: () => selectRef(kind, item) });
+          const remoteBranches = (state.refs && state.refs.remote || [])
+            .filter((r) => r.name && !r.name.endsWith("/HEAD"));
+          if (remoteBranches.length) {
+            items.push({
+              label: item.upstream ? "更换关联远程分支…" : "关联远程分支…",
+              run: () => setUpstream(item.name),
+            });
+          }
         } else {
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           if (kind === "remote") items.push({ label: "抓取此远程", run: () => fetchRemote(item.name) });
@@ -318,6 +326,53 @@
       if (state.tab === "history" && historyPane && historyPane.__refresh) historyPane.__refresh();
       else if (state.tab === "status" && statusPane && statusPane.__refresh) statusPane.__refresh();
       else if (state.tab === "stash" && stashPane && stashPane.__refresh) stashPane.__refresh();
+    }
+
+    async function setUpstream(branch) {
+      const remoteBranches = (state.refs && state.refs.remote || [])
+        .filter((r) => r.name && !r.name.endsWith("/HEAD"));
+      if (!remoteBranches.length) {
+        window.GitWeb.toast("没有可关联的远程分支", "err");
+        return;
+      }
+      const local = (state.refs && state.refs.local || []).find((b) => b.name === branch) || {};
+      const current = local.upstream || "";
+      const preferred = remoteBranches.find((r) => r.name === current)
+        || remoteBranches.find((r) => r.name.endsWith("/" + branch))
+        || remoteBranches[0];
+      const body = document.createElement("label");
+      body.className = "dialog-field";
+      const label = document.createElement("span");
+      label.textContent = `远程分支（本地 ${branch}）`;
+      const select = document.createElement("select");
+      for (const r of remoteBranches) {
+        const option = document.createElement("option");
+        option.value = r.name;
+        option.textContent = r.name;
+        if (r.name === preferred.name) option.selected = true;
+        select.appendChild(option);
+      }
+      const note = document.createElement("span");
+      note.className = "dialog-note";
+      note.textContent = "只设置跟踪关系，不推送、不改代码。";
+      body.append(label, select, note);
+      const value = await window.GitWeb.dialog({
+        title: current ? "更换关联远程分支" : "关联远程分支",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          { label: "关联", kind: "primary", getValue: () => select.value || null },
+        ],
+      });
+      if (!value) return;
+      try {
+        await post("/api/set-upstream", { repo, branch, upstream: value });
+        await window.GitWeb.refreshRepo();
+        await refreshSidebar();
+        window.GitWeb.toast(`已关联 ${branch} → ${value}`);
+      } catch (e) {
+        window.GitWeb.toast("关联失败：" + e.message, "err");
+      }
     }
 
     async function checkoutBranch(branch) {

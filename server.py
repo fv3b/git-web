@@ -197,6 +197,11 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/checkout" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.checkout(repo, data.get("branch"))}
+    if path == "/api/set-upstream" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.set_upstream(
+            repo, data.get("branch"), data.get("upstream"),
+        )}
     if path == "/api/branch" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.create_branch(repo, data.get("name"), data.get("at"))}

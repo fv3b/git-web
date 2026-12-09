@@ -747,6 +747,25 @@ class GitOpsTests(unittest.TestCase):
             git_ops.delete_file(repo, "new.txt")
             self.assertFalse((repo / "new.txt").exists())
 
+    def test_set_upstream_validates_and_sets(self):
+        with tempfile.TemporaryDirectory() as td:
+            remote = Path(td) / "remote.git"
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            repo = make_repo(Path(td))
+            git(repo, "remote", "add", "origin", str(remote))
+            git(repo, "push", "-u", "origin", "main")
+            git(repo, "branch", "--unset-upstream")
+            res = git_ops.set_upstream(repo, "main", "origin/main")
+            self.assertEqual(res["upstream"], "origin/main")
+            self.assertEqual(git(repo, "config", "--get", "branch.main.remote").strip(), "origin")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.set_upstream(repo, "missing", "origin/main")
+            self.assertEqual(ctx.exception.code, "branch_not_found")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.set_upstream(repo, "main", "origin/missing")
+            self.assertEqual(ctx.exception.code, "upstream_not_found")
+
     def test_sync_falls_back_to_matching_remote_and_push_sets_upstream(self):
         with tempfile.TemporaryDirectory() as td:
             remote = Path(td) / "remote.git"

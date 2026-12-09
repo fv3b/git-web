@@ -1467,6 +1467,25 @@ def checkout(repo: Path, branch: str | None) -> dict:
     return {"branch": branch}
 
 
+def set_upstream(repo: Path, branch: str | None, upstream: str | None) -> dict:
+    if not branch or not str(branch).strip():
+        raise ApiError(400, "branch_required", "缺少本地分支")
+    if not upstream or not str(upstream).strip():
+        raise ApiError(400, "upstream_required", "缺少远程分支")
+    branch = str(branch).strip()
+    upstream = str(upstream).strip().strip("/")
+    try:
+        run_git_text(repo, ["rev-parse", "--verify", f"refs/heads/{branch}"])
+    except ApiError as exc:
+        raise ApiError(404, "branch_not_found", f"本地分支不存在：{branch}") from exc
+    try:
+        run_git_text(repo, ["rev-parse", "--verify", f"refs/remotes/{upstream}"])
+    except ApiError as exc:
+        raise ApiError(404, "upstream_not_found", f"远程分支不存在：{upstream}") from exc
+    run_git_text(repo, ["branch", f"--set-upstream-to={upstream}", branch])
+    return {"branch": branch, "upstream": upstream}
+
+
 def create_branch(repo: Path, name: str | None, at: str | None = None) -> dict:
     if not name or not name.strip():
         raise ApiError(400, "branch_required", "缺少分支名")
