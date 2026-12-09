@@ -1657,16 +1657,22 @@ def sync_tags(repo: Path) -> dict:
     data = remote_tags(repo)
     try:
         raw = run_git_text(repo, [
-            "for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/tags",
+            "for-each-ref",
+            "--format=%(refname:short)%00%(objectname)%00%(*objectname)",
+            "refs/tags",
         ])
     except ApiError:
         raw = ""
     local = {}
     for line in raw.splitlines():
         parts = line.split("\0")
-        if len(parts) == 2 and parts[0]:
-            local[parts[0]] = parts[1]
+        if len(parts) < 2 or not parts[0]:
+            continue
+        peeled = parts[2] if len(parts) > 2 and parts[2] else ""
+        local[parts[0]] = {"sha": parts[1], "commit": peeled or parts[1]}
     imported, conflicts, errors = [], [], []
+    pushed, skipped = [], []
+    conflict_keys = set()
     for remote, info in data["remotes"].items():
         if info.get("error"):
             errors.append({"remote": remote, "message": info["error"]})
@@ -1676,22 +1682,65 @@ def sync_tags(repo: Path) -> dict:
             if not sha:
                 continue
             if name in local:
-                if local[name] != sha:
+                if local[name]["sha"] != sha:
                     conflicts.append({
                         "remote": remote, "name": name,
-                        "local": local[name], "remote_sha": sha,
+                        "local": local[name]["sha"], "remote_sha": sha,
                     })
+                    conflict_keys.add((remote, name))
                 continue
             try:
                 run_git_text(
                     repo, ["fetch", remote, f"refs/tags/{name}:refs/tags/{name}"],
                     timeout=30,
                 )
-                local[name] = sha
+                local[name] = {
+                    "sha": sha,
+                    "commit": entry.get("commit") or sha,
+                }
                 imported.append({"remote": remote, "name": name})
             except ApiError as exc:
                 errors.append({"remote": remote, "name": name, "message": exc.message})
-    return {"imported": imported, "conflicts": conflicts, "errors": errors}
+
+    contains_cache = {}
+    for name, info in sorted(local.items()):
+        commit = info["commit"]
+        for remote, remote_info in data["remotes"].items():
+            if remote_info.get("error"):
+                continue
+            entry = (remote_info.get("tags") or {}).get(name)
+            if entry:
+                if entry.get("sha") != info["sha"] and (remote, name) not in conflict_keys:
+                    conflicts.append({
+                        "remote": remote, "name": name,
+                        "local": info["sha"], "remote_sha": entry.get("sha"),
+                    })
+                    conflict_keys.add((remote, name))
+                continue
+            if commit not in contains_cache:
+                try:
+                    result = remotes_with_commit(repo, commit)
+                except ApiError as exc:
+                    errors.append({
+                        "remote": remote, "name": name,
+                        "message": f"无法判断远程是否包含该提交：{exc.message}",
+                    })
+                    continue
+                contains_cache[commit] = {
+                    item["name"]: item["contains"] for item in result["remotes"]
+                }
+            if not contains_cache[commit].get(remote, False):
+                skipped.append({"remote": remote, "name": name})
+                continue
+            try:
+                run_git_text(repo, ["push", remote, f"refs/tags/{name}"], timeout=30)
+                pushed.append({"remote": remote, "name": name})
+            except ApiError as exc:
+                errors.append({"remote": remote, "name": name, "message": exc.message})
+    return {
+        "imported": imported, "pushed": pushed, "skipped": skipped,
+        "conflicts": conflicts, "errors": errors,
+    }
 
 
 def remotes_with_commit(repo: Path, commit: str | None) -> dict:

@@ -336,15 +336,23 @@
     async function afterTagSync(result) {
       if (!result) return;
       const imported = (result.imported || []).length;
+      const pushed = (result.pushed || []).length;
+      const skipped = (result.skipped || []).length;
       const conflicts = result.conflicts || [];
       const errors = result.errors || [];
+      const parts = [];
+      if (imported) parts.push(`拉取 ${imported}`);
+      if (pushed) parts.push(`推送 ${pushed}`);
+      if (skipped) parts.push(`${skipped} 个跳过（远程不包含提交）`);
+      const summary = parts.join("，");
       if (!conflicts.length && !errors.length) {
-        if (imported) window.GitWeb.toast(`已同步 ${imported} 个标签`);
+        if (summary) window.GitWeb.toast(`标签已同步：${summary}`);
         return;
       }
       const body = document.createElement("div");
       body.className = "dialog-text";
       const lines = [];
+      if (summary) lines.push(`本次：${summary}`);
       for (const c of conflicts) {
         lines.push(`${c.remote} 的 ${c.name} 与本地同名标签指向不同对象，已保留本地版本。`);
       }
@@ -367,8 +375,8 @@
       let result = null;
       window.GitWeb.runTaskDialog({
         title: "同步标签",
-        message: "正在把全部远程标签下载到本地…",
-        runningText: "正在同步远程标签…",
+        message: "正在同步本地和远程标签…",
+        runningText: "正在同步本地和远程标签…",
         runningLabel: "同步中…",
         task: async () => { result = await post("/api/tags-sync", { repo }); },
         failTitle: "标签同步失败",
@@ -644,7 +652,7 @@
         task: async ({ progress }) => {
           await post("/api/fetch", { repo, remote });
           if (state.tagMode === "sync") {
-            progress("正在同步远程标签…");
+            progress("正在同步标签…");
             try {
               syncResult = await post("/api/tags-sync", { repo });
             } catch (e) {
@@ -693,7 +701,7 @@
         task: async ({ progress }) => {
           await post("/api/fetch", { repo, remote });
           if (state.tagMode === "sync") {
-            progress("正在同步远程标签…");
+            progress("正在同步标签…");
             try {
               syncResult = await post("/api/tags-sync", { repo });
             } catch (e) {
@@ -1370,7 +1378,7 @@
       if (state.tagMode === "sync") return;
       const body = document.createElement("div");
       body.className = "dialog-text";
-      body.textContent = "自动联动会把本地标签和全部远程标签当成同一个：\n\n· 刷新/抓取时，把全部远程标签下载到本地；\n· 新建标签时，自动推送到所有包含该提交的远程；\n· 删除标签时，删除本地和所有远程副本。\n\n不同远程历史不相交时，只推送包含该提交的远程；远程失败会弹框提示，可选择继续或回滚。不想联动时，在菜单切回「也显示远程标签」。";
+      body.textContent = "自动联动会把本地标签和全部远程标签当成同一个：\n\n· 刷新/抓取时，把远程标签下载到本地，并把本地缺少的标签补推到包含该提交的远程；\n· 新建标签时，自动推送到所有包含该提交的远程；\n· 删除标签时，删除本地和所有远程副本。\n\n不同远程历史不相交时，只推送包含该提交的远程；远程失败会弹框提示，可选择继续或回滚。不想联动时，在菜单切回「也显示远程标签」。";
       const ok = await window.GitWeb.dialog({
         title: "自动联动",
         body,

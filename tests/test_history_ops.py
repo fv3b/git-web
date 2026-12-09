@@ -393,6 +393,19 @@ class HistoryOpsTests(unittest.TestCase):
             self.assertTrue(any(x["name"] == "remote-only" for x in synced["imported"]))
             self.assertIn("remote-only", git(repo, "tag"))
 
+            git(repo, "tag", "local-only")
+            synced = git_ops.sync_tags(repo)
+            self.assertTrue(any(
+                x["name"] == "local-only" and x["remote"] == "origin"
+                for x in synced["pushed"]
+            ))
+            self.assertIn("local-only", git(origin, "tag"))
+            self.assertNotIn("local-only", git(backup, "tag"))
+            self.assertTrue(any(
+                x["name"] == "local-only" and x["remote"] == "backup"
+                for x in synced["skipped"]
+            ))
+
             git(repo, "tag", "conflict")
             write(clone / "c.txt", "c\n")
             git(clone, "add", "c.txt")
