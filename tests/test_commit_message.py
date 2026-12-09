@@ -52,18 +52,41 @@ class CommitMessageTests(unittest.TestCase):
             (repo / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
             git(repo, "add", "a.txt")
             prompt = commit_message.build_prompt(repo)
-        self.assertIn("写一份简短的提交日志", prompt)
-        self.assertIn("按重要程度分配篇幅", prompt)
-        self.assertIn("第一行概括整体范围", prompt)
-        self.assertIn("按项目/模块分组", prompt)
-        self.assertIn("每条改动一行", prompt)
-        self.assertIn("整体仍须简短", prompt)
+        self.assertIn("优先模仿本仓库最近提交", prompt)
+        self.assertIn("本次改动很小", prompt)
+        self.assertIn("只写一行提交说明", prompt)
+        self.assertIn("首行直接说做了什么", prompt)
         self.assertIn("本仓库最近的提交", prompt)
         self.assertIn("initial", prompt)
         self.assertIn("a.txt", prompt)
         self.assertIn("+four", prompt)
         self.assertNotIn("<项目名>", prompt)
         self.assertNotIn("正文按需要", prompt)
+
+    def test_change_scale_and_trimming(self):
+        self.assertEqual(commit_message._change_scale(" 1 file changed, 2 insertions(+), 0 deletions(-)"), "small")
+        self.assertEqual(commit_message._change_scale(" 3 files changed, 60 insertions(+), 20 deletions(-)"), "small")
+        self.assertEqual(commit_message._change_scale(" 4 files changed, 100 insertions(+), 20 deletions(-)"), "medium")
+        self.assertEqual(commit_message._change_scale(" 20 files changed, 900 insertions(+), 100 deletions(-)"), "large")
+        self.assertEqual(
+            commit_message._trim_for_scale("feat: x\n\n- a\n- b", "small"),
+            "feat: x",
+        )
+        self.assertEqual(
+            commit_message._trim_for_scale("feat: x\n\n- a\n- b\n- c\n- d", "medium"),
+            "feat: x\n\n- a\n- b\n- c",
+        )
+
+    def test_generate_drops_body_for_small_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(Path(tmp))
+            (repo / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            raw = "feat: 调整入口\n\n- 第一条\n- 第二条\n- 第三条"
+            with mock.patch.object(commit_message, "_recent_session", return_value=None), \
+                    mock.patch.object(commit_message, "_generate_in_session", return_value=raw):
+                result = commit_message.generate(repo)
+        self.assertEqual(result["message"], "feat: 调整入口")
 
     def test_compose_prompt_includes_session_excerpt(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -55,14 +55,67 @@ def _clip(text: str, limit: int) -> str:
     return text[:limit].rstrip() + "\n…（已截断）"
 
 
+def _change_scale(stat: str) -> str:
+    files = 0
+    adds = 0
+    dels = 0
+    m = re.search(r"(\d+) files? changed", stat or "")
+    if m:
+        files = int(m.group(1))
+    m = re.search(r"(\d+) insertions?\(\+\)", stat or "")
+    if m:
+        adds = int(m.group(1))
+    m = re.search(r"(\d+) deletions?\(-\)", stat or "")
+    if m:
+        dels = int(m.group(1))
+    if not files:
+        files = len([line for line in (stat or "").splitlines() if " | " in line])
+    total = adds + dels
+    if not files:
+        return "medium"
+    if files <= 3 and total <= 80:
+        return "small"
+    if files <= 10 and total <= 400:
+        return "medium"
+    return "large"
+
+
+def _scale_instruction(scale: str) -> str:
+    if scale == "small":
+        return "本次改动很小：只写一行提交说明，不要正文、不要列表。"
+    if scale == "medium":
+        return "本次改动中等：最多写 3 条短列表；测试、文档、格式等配套改动合并到一条或省略。"
+    return "本次改动较大：最多写 6 条，可按模块分组；每条一行，不要子列表。"
+
+
+def _trim_for_scale(message: str, scale: str) -> str:
+    subject, sep, body = (message or "").partition("\n\n")
+    if not sep or not body.strip():
+        return subject.rstrip()
+    if scale == "small":
+        return subject.rstrip()
+    limit = 3 if scale == "medium" else 6
+    kept: list[str] = []
+    for line in body.splitlines():
+        if not line.strip():
+            continue
+        kept.append(line.rstrip())
+        if len(kept) >= limit:
+            break
+    return subject.rstrip() + ("\n\n" + "\n".join(kept) if kept else "")
+
+
 def _compose_prompt(repo: Path, stat: str, diff: str, excerpt: str = "") -> str:
     log = _recent_commits(repo)
+    scale = _change_scale(stat)
     parts = [
         f"项目/仓库：{repo.name}",
         "",
-        "写一份简短的提交日志。只输出提交日志本身，不要解释、不要代码围栏、不要“白话”段。",
-        "按重要程度分配篇幅：重要改动多写，次要小问题合并带过，但整体仍须简短。",
-        "第一行概括整体范围，下面按项目/模块分组列成列表、每条改动一行，整体仍须简短。",
+        "写一份提交日志。只输出提交日志本身，不要解释、不要代码围栏、不要“白话”段。",
+        "优先模仿本仓库最近提交的简洁写法：能一行说清就一行，不要复述每个文件。",
+        _scale_instruction(scale),
+        "首行直接说做了什么，尽量不超过 50 个汉字；不要写成长因果句。",
+        "按重要程度分配篇幅：重要改动多写，次要问题合并带过。测试/文档等配套改动不要单独占一条，除非它是主要交付。",
         "",
         "## 本仓库最近的提交",
         log or "（仓库还没有提交记录）",
@@ -357,6 +410,7 @@ def generate(repo: Path) -> dict:
         message = clean_message(raw)
         if not message:
             raise CommitMessageError("Agent 没有返回可用的提交日志")
+        message = _trim_for_scale(message, _change_scale(stat))
         return {"message": message, "source": "session"}
     finally:
         _LOCK.release()
