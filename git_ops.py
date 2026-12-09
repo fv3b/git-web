@@ -1653,6 +1653,75 @@ def remote_tags(repo: Path) -> dict:
     return {"remotes": out}
 
 
+def sync_tags(repo: Path) -> dict:
+    data = remote_tags(repo)
+    try:
+        raw = run_git_text(repo, [
+            "for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/tags",
+        ])
+    except ApiError:
+        raw = ""
+    local = {}
+    for line in raw.splitlines():
+        parts = line.split("\0")
+        if len(parts) == 2 and parts[0]:
+            local[parts[0]] = parts[1]
+    imported, conflicts, errors = [], [], []
+    for remote, info in data["remotes"].items():
+        if info.get("error"):
+            errors.append({"remote": remote, "message": info["error"]})
+            continue
+        for name, entry in sorted((info.get("tags") or {}).items()):
+            sha = entry.get("sha")
+            if not sha:
+                continue
+            if name in local:
+                if local[name] != sha:
+                    conflicts.append({
+                        "remote": remote, "name": name,
+                        "local": local[name], "remote_sha": sha,
+                    })
+                continue
+            try:
+                run_git_text(
+                    repo, ["fetch", remote, f"refs/tags/{name}:refs/tags/{name}"],
+                    timeout=30,
+                )
+                local[name] = sha
+                imported.append({"remote": remote, "name": name})
+            except ApiError as exc:
+                errors.append({"remote": remote, "name": name, "message": exc.message})
+    return {"imported": imported, "conflicts": conflicts, "errors": errors}
+
+
+def remotes_with_commit(repo: Path, commit: str | None) -> dict:
+    commit = str(commit or "").strip()
+    if not commit:
+        raise ApiError(400, "commit_required", "缺少提交")
+    try:
+        sha = run_git_text(repo, ["rev-parse", "--verify", f"{commit}^{{commit}}"]).strip()
+    except ApiError as exc:
+        raise ApiError(404, "commit_not_found", f"提交不存在：{commit}") from exc
+    try:
+        raw = run_git_text(repo, [
+            "branch", "-r", "--contains", sha, "--format=%(refname:short)",
+        ])
+    except ApiError:
+        raw = ""
+    branches = [line.strip() for line in raw.splitlines() if line.strip()]
+    remotes = _remote_names(repo)
+    found = set()
+    for branch in branches:
+        for remote in sorted(remotes, key=len, reverse=True):
+            if branch.startswith(remote + "/"):
+                found.add(remote)
+                break
+    return {
+        "commit": sha,
+        "remotes": [{"name": remote, "contains": remote in found} for remote in remotes],
+    }
+
+
 def push_tag(repo: Path, remote: str | None, name: str | None) -> dict:
     remote = str(remote or "").strip()
     if not _remote_exists(repo, remote):

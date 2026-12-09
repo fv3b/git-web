@@ -239,6 +239,20 @@ class ServerTests(unittest.TestCase):
         status, data = self.srv.request(f"/api/remote-tags?repo={self.q(self.repo)}")
         self.assertNotIn("v-api", data["remotes"]["origin"]["tags"])
 
+        head = git(self.repo, "rev-parse", "HEAD").strip()
+        status, data = self.srv.request(
+            f"/api/remotes-with-commit?repo={self.q(self.repo)}&commit={head}",
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["remotes"][0]["contains"])
+        status, data = self.srv.request(
+            "/api/tags-sync",
+            method="POST",
+            body={"repo": str(self.repo)},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["conflicts"], [])
+
     def test_blob_serves_worktree_and_index(self):
         (self.repo / "img.png").write_bytes(PNG_A)
         git(self.repo, "add", "img.png")

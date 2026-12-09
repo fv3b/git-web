@@ -1097,6 +1097,207 @@
       }).catch((err) => window.GitWeb.toast(err.message, "err"));
     }
 
+    function isSyncTagMode() {
+      try {
+        return localStorage.getItem("git-web.tagMode") === "sync";
+      } catch (error) {
+        return false;
+      }
+    }
+
+    function tagsChanged() {
+      window.dispatchEvent(new CustomEvent("git-web:tags-changed"));
+    }
+
+    async function createSyncedTag(hash, name, message) {
+      const GitWeb = window.GitWeb;
+      const body = document.createElement("div");
+      body.className = "task-dialog";
+      const line = document.createElement("div");
+      line.className = "task-line";
+      const spinner = document.createElement("span");
+      spinner.className = "task-spinner";
+      const text = document.createElement("span");
+      text.className = "task-text";
+      text.textContent = "正在创建本地标签…";
+      line.append(spinner, text);
+      body.appendChild(line);
+      const errBox = document.createElement("div");
+      errBox.className = "task-error";
+      errBox.hidden = true;
+      body.appendChild(errBox);
+      const hint = document.createElement("div");
+      hint.className = "dialog-note";
+      hint.hidden = true;
+      body.appendChild(hint);
+
+      const modal = GitWeb.showModal({
+        title: "创建标签（自动联动）",
+        body,
+        actions: [],
+        locked: true,
+      });
+      const setText = (value) => { text.textContent = value; };
+      const setSpinning = (on) => { spinner.style.display = on ? "" : "none"; };
+      const setActions = (actions) => {
+        modal.actions.replaceChildren();
+        for (const action of actions) {
+          const button = document.createElement("button");
+          button.className = "btn" + (action.kind ? " " + action.kind : "");
+          button.textContent = action.label;
+          button.onclick = action.onClick;
+          modal.actions.appendChild(button);
+        }
+      };
+      const showError = (titleText, detail, note) => {
+        setSpinning(false);
+        errBox.hidden = false;
+        errBox.replaceChildren();
+        const title = document.createElement("b");
+        title.textContent = titleText;
+        const span = document.createElement("span");
+        span.textContent = detail;
+        errBox.append(title, span);
+        hint.hidden = !note;
+        hint.textContent = note || "";
+      };
+      const clearError = () => {
+        errBox.hidden = true;
+        errBox.replaceChildren();
+        hint.hidden = true;
+        hint.textContent = "";
+      };
+      const close = () => GitWeb.hideModal(true);
+      const finish = () => {
+        reload();
+        if (opts.onChanged) opts.onChanged();
+        tagsChanged();
+      };
+      const pushed = [];
+      const failed = [];
+      const rollback = async () => {
+        setSpinning(true);
+        setActions([]);
+        clearError();
+        setText("正在回滚…");
+        const errors = [];
+        for (const remote of pushed) {
+          try {
+            await post("/api/remote-tag-delete", { repo, remote, name });
+          } catch (error) {
+            errors.push(`${remote}：${error.message}`);
+          }
+        }
+        try {
+          await post("/api/tag-delete", { repo, name });
+        } catch (error) {
+          errors.push(`本地：${error.message}`);
+        }
+        setSpinning(false);
+        close();
+        finish();
+        if (!errors.length) {
+          GitWeb.toast(`已取消创建 ${name}`);
+          return;
+        }
+        const detail = document.createElement("div");
+        detail.className = "dialog-text";
+        detail.textContent = errors.join("\n");
+        await GitWeb.dialog({
+          title: "回滚没有全部完成",
+          body: detail,
+          actions: [{ label: "关闭", value: null }],
+        });
+      };
+      const askContinue = (remote, error) => new Promise((resolve) => {
+        setSpinning(false);
+        setText(`标签已在本地创建，但推送到 ${remote} 失败。`);
+        showError(
+          "推送失败",
+          error.message,
+          `继续创建会跳过 ${remote}，保留本地和已推送的远程；回滚会删除本地标签和本次已推送的远程。不想自动联动，可在标签菜单切换为「也显示远程标签」。`,
+        );
+        setActions([
+          { label: "继续创建", kind: "primary", onClick: () => resolve("continue") },
+          { label: "删除并回滚", kind: "danger", onClick: () => resolve("rollback") },
+        ]);
+      });
+
+      let created = false;
+      try {
+        await post("/api/tag", { repo, name, message });
+        created = true;
+        setText("正在检查包含该提交的远程…");
+        const targets = await get("/api/remotes-with-commit", { repo, commit: hash });
+        const remotes = (targets.remotes || [])
+          .filter((item) => item.contains)
+          .map((item) => item.name);
+        for (const remote of remotes) {
+          setSpinning(true);
+          clearError();
+          setActions([]);
+          setText(`正在推送到 ${remote}…`);
+          try {
+            await post("/api/tag-push", { repo, remote, name });
+            pushed.push(remote);
+          } catch (error) {
+            failed.push(remote);
+            const choice = await askContinue(remote, error);
+            if (choice === "rollback") {
+              await rollback();
+              return;
+            }
+          }
+        }
+        close();
+        if (failed.length) {
+          GitWeb.toast(`已创建标签 ${name}；${failed.join("、")} 未推送`, "err");
+        } else if (pushed.length) {
+          GitWeb.toast(`已创建标签 ${name}，并推送到 ${pushed.join("、")}`);
+        } else {
+          GitWeb.toast(`已创建本地标签 ${name}（没有远程包含该提交）`);
+        }
+        finish();
+      } catch (error) {
+        if (!created) {
+          setSpinning(false);
+          setText("创建本地标签失败。");
+          showError("创建失败", error.message);
+          setActions([{ label: "关闭", onClick: close }]);
+          return;
+        }
+        setSpinning(false);
+        setText("本地标签已创建，但无法检查远程。");
+        showError("检查远程失败", error.message, "可保留本地标签，或删除后重试。");
+        setActions([
+          {
+            label: "保留本地标签",
+            kind: "primary",
+            onClick: () => {
+              close();
+              GitWeb.toast(`已创建本地标签 ${name}`);
+              finish();
+            },
+          },
+          {
+            label: "删除本地标签",
+            kind: "danger",
+            onClick: async () => {
+              try {
+                await post("/api/tag-delete", { repo, name });
+              } catch (e) {
+                GitWeb.toast("删除本地标签失败：" + e.message, "err");
+                return;
+              }
+              close();
+              finish();
+              GitWeb.toast(`已取消创建 ${name}`);
+            },
+          },
+        ]);
+      }
+    }
+
     async function tagAt(hash) {
       const body = document.createElement("div");
       body.className = "dialog-fields";
@@ -1119,12 +1320,15 @@
       const note = document.createElement("div");
       note.className = "dialog-note";
       note.textContent = "填写说明会创建附注标签；留空创建轻量标签。标签名是标题，说明里可以写长句。";
+      if (isSyncTagMode()) {
+        note.textContent += " 自动联动已开启：创建后会推送到包含该提交的远程。";
+      }
       const error = document.createElement("div");
       error.className = "dialog-note push-error";
       error.hidden = true;
       body.append(nameField, msgField, note, error);
       const result = await window.GitWeb.dialog({
-        title: "在此打标签",
+        title: isSyncTagMode() ? "在此打标签（自动联动）" : "在此打标签",
         body,
         actions: [
           { label: "取消", value: null },
@@ -1145,6 +1349,10 @@
         ],
       });
       if (!result) return;
+      if (isSyncTagMode()) {
+        await createSyncedTag(hash, result.name, result.message);
+        return;
+      }
       try {
         await post("/api/tag", {
           repo, name: result.name, commit: hash, message: result.message,

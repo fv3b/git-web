@@ -359,6 +359,53 @@ class HistoryOpsTests(unittest.TestCase):
             remote = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
             self.assertNotIn("v-note", remote)
 
+    def test_remotes_with_commit_and_sync_tags(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = make_repo(base)
+            origin = base / "origin.git"
+            backup = base / "backup.git"
+            git(base, "init", "--bare", "-q", str(origin))
+            git(base, "init", "--bare", "-q", str(backup))
+            git(repo, "remote", "add", "origin", str(origin))
+            git(repo, "remote", "add", "backup", str(backup))
+            git(repo, "push", "-q", "-u", "origin", "main")
+            git(repo, "push", "-q", "backup", "main")
+
+            write(repo / "b.txt", "b\n")
+            git(repo, "add", "b.txt")
+            git(repo, "commit", "-q", "-m", "origin only")
+            head = git(repo, "rev-parse", "HEAD").strip()
+            git(repo, "push", "-q", "origin", "main")
+            data = git_ops.remotes_with_commit(repo, head)
+            contains = {r["name"]: r["contains"] for r in data["remotes"]}
+            self.assertTrue(contains["origin"])
+            self.assertFalse(contains["backup"])
+
+            clone = base / "clone"
+            git(base, "clone", "-q", "-b", "main", str(origin), str(clone))
+            git(clone, "config", "user.email", "other@example.com")
+            git(clone, "config", "user.name", "Other")
+            git(clone, "tag", "remote-only")
+            git(clone, "push", "-q", "origin", "remote-only")
+            self.assertNotIn("remote-only", git(repo, "tag"))
+            synced = git_ops.sync_tags(repo)
+            self.assertTrue(any(x["name"] == "remote-only" for x in synced["imported"]))
+            self.assertIn("remote-only", git(repo, "tag"))
+
+            git(repo, "tag", "conflict")
+            write(clone / "c.txt", "c\n")
+            git(clone, "add", "c.txt")
+            git(clone, "commit", "-q", "-m", "other")
+            git(clone, "tag", "-f", "conflict")
+            git(clone, "push", "-q", "-f", "origin", "conflict")
+            local_before = git(repo, "rev-parse", "refs/tags/conflict").strip()
+            synced = git_ops.sync_tags(repo)
+            self.assertTrue(any(x["name"] == "conflict" for x in synced["conflicts"]))
+            self.assertEqual(
+                git(repo, "rev-parse", "refs/tags/conflict").strip(), local_before,
+            )
+
     def test_pull_uses_configured_upstream(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

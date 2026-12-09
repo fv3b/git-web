@@ -8,7 +8,8 @@
 
   function readTagMode() {
     try {
-      return localStorage.getItem(LS_TAG_MODE) === "local" ? "local" : "all";
+      const mode = localStorage.getItem(LS_TAG_MODE);
+      return ["local", "all", "sync"].includes(mode) ? mode : "all";
     } catch (error) {
       return "all";
     }
@@ -16,7 +17,7 @@
 
   function writeTagMode(mode) {
     try {
-      localStorage.setItem(LS_TAG_MODE, mode === "local" ? "local" : "all");
+      localStorage.setItem(LS_TAG_MODE, ["local", "all", "sync"].includes(mode) ? mode : "all");
     } catch (error) { /* storage may be unavailable */ }
   }
 
@@ -198,8 +199,14 @@
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           items.push({ label: "查看标签说明…", run: () => showTagDetail(item.name) });
           items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
-          items.push({ label: "推送到远程…", run: () => pushTag(item.name) });
-          items.push(null, { label: "删除标签…", danger: true, run: () => deleteTagDialog(item.name, true) });
+          if (state.tagMode !== "sync") {
+            items.push({ label: "推送到远程…", run: () => pushTag(item.name) });
+          }
+          items.push(null, {
+            label: state.tagMode === "sync" ? "删除标签（本地和全部远程）…" : "删除标签…",
+            danger: true,
+            run: () => deleteTagDialog(item.name, true),
+          });
           GitCtx.menu(e, items);
           return;
         } else {
@@ -266,6 +273,7 @@
     function renderSidebar() {
       renderNavCounts();
       const tagLocalOnly = state.tagMode === "local";
+      const tagSync = state.tagMode === "sync";
       const refs = state.refs || { local: [], tags: [], remote: [], current: "" };
       const branches = $("side-branches");
       const tags = $("side-tags");
@@ -276,7 +284,7 @@
       if (!refs.local.length) branches.innerHTML = `<div class="hint pad-sm">没有分支</div>`;
       for (const b of refs.local) branches.appendChild(refRow("branch", b));
       const remoteRows = [];
-      if (!tagLocalOnly) {
+      if (!tagLocalOnly && !tagSync) {
         for (const [remote, data] of Object.entries(state.remoteTags || {})) {
           for (const [tagName, entry] of Object.entries((data && data.tags) || {})) {
             remoteRows.push({
@@ -294,13 +302,7 @@
         tags.innerHTML = `<div class="hint pad-sm">${tagLocalOnly ? "没有本地标签" : "没有标签"}</div>`;
       }
       for (const t of localRows) tags.appendChild(refRow("tag", t));
-      if (remoteRows.length) {
-        const title = document.createElement("div");
-        title.className = "refs-group-title";
-        title.textContent = "远程标签";
-        tags.appendChild(title);
-        for (const item of remoteRows) tags.appendChild(refRow("tag", item));
-      }
+      for (const item of remoteRows) tags.appendChild(refRow("tag", item));
       if (!refs.remote.length) remotes.innerHTML = `<div class="hint pad-sm">没有远程</div>`;
       for (const r of refs.remote) remotes.appendChild(refRow("remote", r));
       renderStashes();
@@ -329,6 +331,95 @@
         state.remoteTagsLoaded = false;
       }
       renderSidebar();
+    }
+
+    async function afterTagSync(result) {
+      if (!result) return;
+      const imported = (result.imported || []).length;
+      const conflicts = result.conflicts || [];
+      const errors = result.errors || [];
+      if (!conflicts.length && !errors.length) {
+        if (imported) window.GitWeb.toast(`已同步 ${imported} 个标签`);
+        return;
+      }
+      const body = document.createElement("div");
+      body.className = "dialog-text";
+      const lines = [];
+      for (const c of conflicts) {
+        lines.push(`${c.remote} 的 ${c.name} 与本地同名标签指向不同对象，已保留本地版本。`);
+      }
+      for (const e of errors) {
+        lines.push(`${e.remote}${e.name ? "/" + e.name : ""}：${e.message}`);
+      }
+      body.textContent = lines.join("\n");
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      note.textContent = "可在标签菜单切换为「也显示远程标签」查看各远程原始标签。";
+      body.appendChild(note);
+      await window.GitWeb.dialog({
+        title: "标签同步未完成",
+        body,
+        actions: [{ label: "关闭", value: null }],
+      });
+    }
+
+    function syncTagsTask() {
+      let result = null;
+      window.GitWeb.runTaskDialog({
+        title: "同步标签",
+        message: "正在把全部远程标签下载到本地…",
+        runningText: "正在同步远程标签…",
+        runningLabel: "同步中…",
+        task: async () => { result = await post("/api/tags-sync", { repo }); },
+        failTitle: "标签同步失败",
+        failMessage: "没有同步全部标签。可在标签菜单切换为「也显示远程标签」查看各远程标签。",
+        onSuccess: async () => {
+          await refreshViews();
+          await afterTagSync(result);
+        },
+      });
+    }
+
+    function deleteSyncedTag(name, local, remoteNames) {
+      const remotes = [...new Set(remoteNames || (local ? Object.keys(tagRemoteMap(name)) : []))]
+        .filter(Boolean)
+        .sort((a, b) => {
+          if (a === "origin") return -1;
+          if (b === "origin") return 1;
+          return a.localeCompare(b);
+        });
+      if (!local && !remotes.length) return;
+      const scope = local && remotes.length ? "本地和全部远程" : (local ? "本地" : "远程");
+      window.GitWeb.runTaskDialog({
+        title: "删除标签（自动联动）",
+        message: `删除标签「${name}」（${scope}）？`,
+        confirmLabel: "删除",
+        runningText: "正在删除…",
+        runningLabel: "删除中…",
+        task: async ({ progress }) => {
+          const failures = [];
+          for (const remote of remotes) {
+            progress(`正在删除 ${remote}…`);
+            try {
+              await post("/api/remote-tag-delete", { repo, remote, name });
+            } catch (e) {
+              failures.push(`${remote}：${e.message}`);
+            }
+          }
+          if (failures.length) throw new Error(failures.join("；"));
+          if (local) await post("/api/tag-delete", { repo, name });
+        },
+        successToast: `已删除标签 ${name}`,
+        failTitle: "删除标签没有全部完成",
+        failMessage: "删除没有全部完成。可在标签菜单切换为「也显示远程标签」关闭自动联动后再处理。",
+        onSuccess: async () => {
+          if (state.activeRef === "tag:" + name) state.activeRef = "";
+          for (const remote of remotes) {
+            if (state.activeRef === `rtag:${remote}/${name}`) state.activeRef = "";
+          }
+          await refreshViews();
+        },
+      });
     }
 
     async function refreshSidebar() {
@@ -544,20 +635,33 @@
     }
 
     function fetchRemote(remote) {
+      let syncResult = null;
       window.GitWeb.runTaskDialog({
         title: "抓取",
         message: `从 ${remote} 抓取远程状态，只更新远程引用，不合并到本地分支。`,
         runningText: `正在从 ${remote} 抓取…`,
         runningLabel: "抓取中…",
-        task: () => post("/api/fetch", { repo, remote }),
+        task: async ({ progress }) => {
+          await post("/api/fetch", { repo, remote });
+          if (state.tagMode === "sync") {
+            progress("正在同步远程标签…");
+            try {
+              syncResult = await post("/api/tags-sync", { repo });
+            } catch (e) {
+              e.phase = "tags";
+              try { await refreshViews(); } catch (error) { /* ignore */ }
+              throw e;
+            }
+          }
+        },
         successToast: "已抓取 " + remote,
-        failTitle: "抓取失败",
-        failMessage: `没有抓到 ${remote} 的最新状态。`,
+        failTitle: (e) => e.phase === "tags" ? "标签同步失败" : "抓取失败",
+        failMessage: (e) => e.phase === "tags"
+          ? "远程状态已抓取，但标签没有全部同步。可在标签菜单切换为「也显示远程标签」。"
+          : `没有抓到 ${remote} 的最新状态。`,
         onSuccess: async () => {
-          await window.GitWeb.refreshRepo();
-          await refreshSidebar();
-          if (historyPane && historyPane.__refresh) historyPane.__refresh();
-          loadRemoteTags();
+          await refreshViews();
+          if (syncResult) await afterTagSync(syncResult);
         },
       });
     }
@@ -580,16 +684,34 @@
         window.GitWeb.toast("已刷新本地状态");
         return;
       }
+      let syncResult = null;
       window.GitWeb.runTaskDialog({
         title: "刷新",
         message: `从 ${remote} 抓取最新远程状态，然后刷新文件状态、提交图、分支和贮藏。抓取不会合并到本地分支。`,
         runningText: `正在从 ${remote} 抓取并刷新…`,
         runningLabel: "刷新中…",
-        task: () => post("/api/fetch", { repo, remote }),
+        task: async ({ progress }) => {
+          await post("/api/fetch", { repo, remote });
+          if (state.tagMode === "sync") {
+            progress("正在同步远程标签…");
+            try {
+              syncResult = await post("/api/tags-sync", { repo });
+            } catch (e) {
+              e.phase = "tags";
+              try { await refreshViews(); } catch (error) { /* ignore */ }
+              throw e;
+            }
+          }
+        },
         successToast: "已刷新",
-        failTitle: "刷新失败",
-        failMessage: `没有从 ${remote} 抓到最新状态，界面保持原样。`,
-        onSuccess: refreshViews,
+        failTitle: (e) => e.phase === "tags" ? "标签同步失败" : "刷新失败",
+        failMessage: (e) => e.phase === "tags"
+          ? "远程状态已刷新，但标签没有全部同步。可在标签菜单切换为「也显示远程标签」。"
+          : `没有从 ${remote} 抓到最新状态，界面保持原样。`,
+        onSuccess: async () => {
+          await refreshViews();
+          if (syncResult) await afterTagSync(syncResult);
+        },
       });
     }
 
@@ -679,6 +801,11 @@
     }
 
     async function deleteTagDialog(name, local, remoteNames) {
+      if (state.tagMode === "sync") {
+        if (local && !state.remoteTagsLoaded) await loadRemoteTags();
+        deleteSyncedTag(name, local, remoteNames);
+        return;
+      }
       if (local && !state.remoteTagsLoaded) await loadRemoteTags();
       const remotes = (local ? Object.keys(tagRemoteMap(name)) : (remoteNames || []))
         .filter(Boolean)
@@ -1234,10 +1361,31 @@
     $("git-push").onclick = openPushDialog;
     $("git-stash").onclick = openStashDialog;
     const setTagMode = (mode) => {
-      state.tagMode = mode === "local" ? "local" : "all";
+      state.tagMode = ["local", "all", "sync"].includes(mode) ? mode : "all";
       writeTagMode(state.tagMode);
       renderSidebar();
       if (state.tagMode === "all" && !state.remoteTagsLoaded) loadRemoteTags();
+    };
+    const enableSyncMode = async () => {
+      if (state.tagMode === "sync") return;
+      const body = document.createElement("div");
+      body.className = "dialog-text";
+      body.textContent = "自动联动会把本地标签和全部远程标签当成同一个：\n\n· 刷新/抓取时，把全部远程标签下载到本地；\n· 新建标签时，自动推送到所有包含该提交的远程；\n· 删除标签时，删除本地和所有远程副本。\n\n不同远程历史不相交时，只推送包含该提交的远程；远程失败会弹框提示，可选择继续或回滚。不想联动时，在菜单切回「也显示远程标签」。";
+      const ok = await window.GitWeb.dialog({
+        title: "自动联动",
+        body,
+        actions: [
+          { label: "取消", value: false },
+          { label: "启用自动联动", kind: "primary", value: true },
+        ],
+      });
+      if (!ok) return;
+      setTagMode("sync");
+      if (!(currentInfo().remotes || []).length) {
+        window.GitWeb.toast("没有配置远程，自动联动只显示本地标签");
+        return;
+      }
+      syncTagsTask();
     };
     const openTagModeMenu = (e) => {
       if (!window.GitCtx) return;
@@ -1247,8 +1395,13 @@
           run: () => setTagMode("local"),
         },
         {
-          label: `${state.tagMode === "all" ? "✓ " : ""}包含远程标签`,
+          label: `${state.tagMode === "all" ? "✓ " : ""}也显示远程标签`,
           run: () => setTagMode("all"),
+        },
+        null,
+        {
+          label: `${state.tagMode === "sync" ? "✓ " : ""}自动联动（本地+全部远程）…`,
+          run: () => { if (state.tagMode !== "sync") enableSyncMode(); },
         },
       ]);
     };
@@ -1278,12 +1431,15 @@
 
     const onRepoChanged = () => { refreshSidebar(); };
     window.addEventListener("git-web:repo-changed", onRepoChanged);
+    const onTagsChanged = () => { refreshSidebar(); loadRemoteTags(); };
+    window.addEventListener("git-web:tags-changed", onTagsChanged);
 
     root.__refresh = refresh;
     root.__setTab = (tab, path) => setTab(tab, { path, silent: true });
     root.__setPath = (path) => { state.path = path || ""; if (historyPane && historyPane.__setPath) historyPane.__setPath(state.path); };
     root.__destroy = () => {
       window.removeEventListener("git-web:repo-changed", onRepoChanged);
+      window.removeEventListener("git-web:tags-changed", onTagsChanged);
       for (const el of Object.values(state.panes)) {
         if (el && typeof el.__destroy === "function") el.__destroy();
       }
