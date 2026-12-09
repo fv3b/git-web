@@ -2,6 +2,8 @@
 
 本机网页 Git 工作台。一个服务可同时服务多个仓库，网页标签用 `?repo=` 指定仓库；编辑器核心在 `web/editor-core.*`，Git 管理页按 SourceTree 布局放文件状态/历史/贮藏。
 
+最新 macOS 安装包：[GitHub Releases](https://github.com/fv3b/git-web/releases/latest)
+
 ## macOS 安装（推荐）
 
 1. 打开 GitHub Releases，下载最新的 `GitWeb-<版本>-macos-arm64.dmg`。
