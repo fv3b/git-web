@@ -1,6 +1,8 @@
 """Native folder picker for the local git-web UI."""
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -18,6 +20,11 @@ on run argv
   on error
     set startFolder to POSIX file (POSIX path of (path to home folder)) as alias
   end try
+  -- osascript is a background process; without activating Finder first the
+  -- choose folder panel can be created behind the app and look like a failure.
+  try
+    tell application "Finder" to activate
+  end try
   try
     set chosen to choose folder with prompt "选择 Git 仓库" default location startFolder
   on error number -128
@@ -26,6 +33,49 @@ on run argv
   return POSIX path of chosen
 end run
 """
+
+
+def _macos_helper() -> Path | None:
+    """Prefer a bundled native NSOpenPanel helper, else compile the source.
+
+    The helper is a real AppKit process: it activates itself and centers the
+    panel.  `osascript choose folder` can open behind the app (or partly
+    off-screen) and is only a fallback now.
+    """
+    here = Path(__file__).resolve().parent
+    bundled = here / "folder-picker"
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return bundled
+
+    source = here / "folder_picker.swift"
+    if not source.is_file():
+        source = here / "macos" / "folder_picker.swift"
+    if not source.is_file():
+        return None
+
+    cache_dir = Path.home() / "Library" / "Caches" / "git-web"
+    helper = cache_dir / "folder-picker"
+    try:
+        if helper.is_file() and helper.stat().st_mtime >= source.stat().st_mtime:
+            return helper
+        swiftc = shutil.which("swiftc")
+        if not swiftc:
+            return None
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [swiftc, "-O", str(source), "-o", str(helper)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            shell=False,
+        )
+        if proc.returncode == 0 and helper.is_file():
+            return helper
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 def _pick_macos(initial: str | None) -> str:
@@ -37,6 +87,25 @@ def _pick_macos(initial: str | None) -> str:
                 start = str(candidate)
         except (OSError, ValueError):
             pass
+
+    helper = _macos_helper()
+    if helper is not None:
+        try:
+            proc = subprocess.run(
+                [str(helper), start],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=600,
+                shell=False,
+            )
+            if proc.returncode == 0:
+                selected = (proc.stdout or "").strip()
+                return str(Path(selected)) if selected else ""
+        except (OSError, subprocess.SubprocessError):
+            pass
+
     try:
         proc = subprocess.run(
             ["osascript", "-e", _MACOS_SCRIPT, start],

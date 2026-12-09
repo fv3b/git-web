@@ -64,6 +64,9 @@ rsync -a \
   --exclude '*.pyc' \
   "$ROOT/" "$APP/Contents/Resources/server/"
 
+say "编译原生文件夹选择器"
+xcrun swiftc -O "$ROOT/macos/folder_picker.swift" -o "$APP/Contents/Resources/server/folder-picker"
+
 say "生成图标"
 mkdir -p "$BUILD/AppIcon.iconset"
 xcrun swift "$ROOT/macos/make_icon.swift" "$BUILD/icon_1024.png" >/dev/null
