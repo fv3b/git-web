@@ -47,6 +47,7 @@
         <div class="split-v" id="git-side-split" role="separator" aria-orientation="vertical" title="拖动调整侧栏宽度"></div>
         <section class="git-main">
           <div class="git-toolbar" id="git-actions">
+            <button class="icon-btn" id="git-refresh" type="button" title="刷新：抓取远程并重新读取本地状态" aria-label="刷新">↻</button>
             <button class="btn small primary" id="git-commit">提交</button>
             <button class="btn small" id="git-pull">拉取</button>
             <button class="btn small" id="git-push">推送</button>
@@ -412,6 +413,35 @@
       });
     }
 
+    async function refreshAll() {
+      const remotes = currentInfo().remotes || [];
+      const remote = remotes.includes("origin") ? "origin" : remotes[0];
+      const refreshLocal = async () => {
+        await window.GitWeb.refreshRepo().catch(() => {});
+        await refreshSidebar();
+        if (statusPane && statusPane.__refresh) statusPane.__refresh();
+        if (historyPane && historyPane.__refresh) historyPane.__refresh();
+        if (stashPane && stashPane.__refresh) stashPane.__refresh();
+        if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
+      };
+      if (!remote) {
+        await refreshLocal();
+        window.GitWeb.toast("已刷新本地状态");
+        return;
+      }
+      window.GitWeb.runTaskDialog({
+        title: "刷新",
+        message: `从 ${remote} 抓取最新远程状态，然后刷新文件状态、提交图、分支和贮藏。抓取不会合并到本地分支。`,
+        runningText: `正在从 ${remote} 抓取并刷新…`,
+        runningLabel: "刷新中…",
+        task: () => post("/api/fetch", { repo, remote }),
+        successToast: "已刷新",
+        failTitle: "刷新失败",
+        failMessage: `没有从 ${remote} 抓到最新状态，界面保持原样。`,
+        onSuccess: refreshLocal,
+      });
+    }
+
     function syncAction(kind) {
       const label = kind === "push" ? "推送" : "拉取";
       const remotes = currentInfo().remotes || [];
@@ -560,6 +590,7 @@
     }
 
     $("git-commit").onclick = () => { setTab("status"); if (statusPane && statusPane.__focusMessage) statusPane.__focusMessage(); };
+    $("git-refresh").onclick = refreshAll;
     $("git-pull").onclick = () => syncAction("pull");
     $("git-push").onclick = () => syncAction("push");
     $("git-stash").onclick = openStashDialog;

@@ -140,9 +140,6 @@ button { cursor: pointer; }
 .btn.primary.pending, .btn.primary.pending:hover { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .icon-btn { border: 1px solid var(--line); background: var(--card); border-radius: 4px; width: 26px; height: 26px; padding: 0; }
-.hist-refresh { flex: none; }
-.hist-refresh.spinning { animation: task-spin .8s linear infinite; }
-@media (prefers-reduced-motion: reduce) { .hist-refresh.spinning { animation: none; } }
 .icon-btn[hidden] { display: none !important; }
 .icon-btn.text-btn { width: auto; padding: 0 5px; font-size: 11px; }
 

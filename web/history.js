@@ -160,7 +160,6 @@
             <span id="hist-path-chip" class="path-chip" style="display:none"></span>
             <button id="hist-clear" class="btn tiny" title="清除搜索和路径筛选">全部</button>
             <span id="hist-count" class="hint"></span>
-            <button id="hist-refresh" class="icon-btn hist-refresh" type="button" title="刷新提交图和分支（不抓取远程）" aria-label="刷新提交图">↻</button>
           </div>
           <div class="commit-table-wrap" id="commit-scroll">
             <div class="commit-head"></div>
@@ -1151,20 +1150,6 @@
       }, 250);
     };
     $("hist-clear").onclick = clearFilters;
-    $("hist-refresh").onclick = async () => {
-      const btn = $("hist-refresh");
-      if (btn.disabled || state.loading) return;
-      btn.disabled = true;
-      btn.classList.add("spinning");
-      try {
-        await reset();
-        if (opts.onChanged) opts.onChanged();
-        if (window.GitWeb && GitWeb.refreshRepo) await GitWeb.refreshRepo().catch(() => {});
-      } finally {
-        btn.disabled = false;
-        btn.classList.remove("spinning");
-      }
-    };
 
     if (window.GitSplit) {
       GitSplit.drag($("history-split"), (ev) => {
