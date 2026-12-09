@@ -7,6 +7,16 @@
   const LS_META = "git-web.historyMetaH";
   const LS_COLS = "git-web.historyCols";
   const LS_META_OPEN = "git-web.historyMetaOpen";
+  const LS_META_FIELDS = "git-web.historyMetaFields";
+  const META_FIELDS = [
+    ["hash", "提交号"],
+    ["parents", "父提交"],
+    ["author", "作者"],
+    ["date", "日期"],
+    ["tags", "标签"],
+    ["stat", "改动规模"],
+    ["breakdown", "改动构成"],
+  ];
   const OPTIONAL_COLS = ["stat", "date", "author", "hash"];
   const FIXED_COLS = ["graph", "desc"];
   const COL_LABEL = { graph: "图", desc: "说明", stat: "改动规模", date: "日期", author: "作者", hash: "提交" };
@@ -104,6 +114,24 @@
     try { localStorage.setItem(LS_META_OPEN, open ? "1" : "0"); } catch (error) {}
   }
 
+  function readMetaFields() {
+    const out = {};
+    for (const [key] of META_FIELDS) out[key] = true;
+    try {
+      const saved = JSON.parse(localStorage.getItem(LS_META_FIELDS) || "null");
+      if (saved && typeof saved === "object") {
+        for (const [key] of META_FIELDS) {
+          if (saved[key] === false) out[key] = false;
+        }
+      }
+    } catch (error) {}
+    return out;
+  }
+
+  function saveMetaFields(fields) {
+    try { localStorage.setItem(LS_META_FIELDS, JSON.stringify(fields)); } catch (error) {}
+  }
+
   function mount(root, repo, info, pathFilter, options) {
     const opts = options || {};
     const state = {
@@ -120,6 +148,7 @@
       laneW: 160,
       currentCols: null,
       metaOpen: readMetaOpen(),
+      metaFields: readMetaFields(),
     };
     root.innerHTML = `
       <div class="history embedded">
@@ -255,6 +284,10 @@
 
     function authorTitle(c) {
       return c.email ? `${c.author} <${c.email}>` : c.author;
+    }
+
+    function metaFieldClass(key) {
+      return `commit-line${state.metaFields[key] === false ? " hidden" : ""}`;
     }
 
     function uncommittedRow(lane) {
@@ -790,6 +823,76 @@
       };
     }
 
+    function openMetaMenu(e, d, message) {
+      const old = document.querySelector(".history-meta-menu");
+      if (old) old.remove();
+      const meta = $("commit-meta");
+      const box = document.createElement("div");
+      box.className = "history-col-menu history-meta-menu";
+      const close = () => {
+        box.remove();
+        document.removeEventListener("mousedown", outside, true);
+        document.removeEventListener("keydown", onKey, true);
+      };
+      const outside = (ev) => {
+        if (!box.contains(ev.target)) close();
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") close();
+      };
+      const title = document.createElement("div");
+      title.className = "history-col-title";
+      title.textContent = state.metaOpen ? "详情显示内容" : "提交详情";
+      box.appendChild(title);
+      if (state.metaOpen) {
+        for (const [key, label] of META_FIELDS) {
+          const row = document.createElement("div");
+          row.className = "history-col-row";
+          const input = document.createElement("input");
+          input.type = "checkbox";
+          input.checked = state.metaFields[key] !== false;
+          input.onchange = () => {
+            state.metaFields[key] = input.checked;
+            saveMetaFields(state.metaFields);
+            const line = meta.querySelector(`[data-meta-field="${key}"]`);
+            if (line) line.classList.toggle("hidden", !input.checked);
+            const any = META_FIELDS.some(([k]) => state.metaFields[k] !== false);
+            const empty = meta.querySelector(".meta-empty");
+            if (empty) empty.classList.toggle("hidden", any);
+          };
+          const name = document.createElement("span");
+          name.className = "history-col-name";
+          name.textContent = label;
+          row.append(input, name);
+          box.appendChild(row);
+        }
+      } else {
+        const hint = document.createElement("div");
+        hint.className = "history-meta-hint";
+        hint.textContent = "展开详情后可设置显示内容";
+        box.appendChild(hint);
+      }
+      const copyHash = document.createElement("button");
+      copyHash.type = "button";
+      copyHash.className = "history-meta-action";
+      copyHash.textContent = "复制提交号";
+      copyHash.onclick = () => { close(); if (window.GitCtx) GitCtx.copy(d.hash); };
+      const copyMessage = document.createElement("button");
+      copyMessage.type = "button";
+      copyMessage.className = "history-meta-action";
+      copyMessage.textContent = "复制提交说明";
+      copyMessage.onclick = () => { close(); if (window.GitCtx) GitCtx.copy(message); };
+      box.append(copyHash, copyMessage);
+      document.body.appendChild(box);
+      const r = box.getBoundingClientRect();
+      box.style.left = `${Math.min(Math.max(4, e.clientX), Math.max(4, window.innerWidth - r.width - 8))}px`;
+      box.style.top = `${Math.min(Math.max(4, e.clientY), Math.max(4, window.innerHeight - r.height - 8))}px`;
+      setTimeout(() => {
+        document.addEventListener("mousedown", outside, true);
+        document.addEventListener("keydown", onKey, true);
+      }, 0);
+    }
+
     async function select(hash) {
       const token = ++state.selectToken;
       state.hunkToken++;
@@ -828,13 +931,14 @@
             <button type="button" class="link-btn commit-detail-toggle" aria-expanded="${state.metaOpen ? "true" : "false"}">${state.metaOpen ? "收起 ▴" : "详情 ▸"}</button>
           </div>
           <div class="commit-details${detailsClass}">
-            <div class="commit-line"><b>提交号</b> <button type="button" class="hash-copy" title="复制完整提交号">${esc(d.hash)}</button></div>
-            <div class="commit-line"><b>父提交</b> ${parentHtml}</div>
-            <div class="commit-line"><b>作者</b> ${esc(d.author)} &lt;${esc(d.email)}&gt;</div>
-            <div class="commit-line"><b>日期</b> ${esc(fmtDate(d.date))}</div>
-            <div class="commit-line"><b>标签</b> ${refsHtml(d.refs)}</div>
-            <div class="commit-line"><b>改动规模</b> ${esc(`${stat.files} 文件 · +${stat.additions} −${stat.deletions}`)}</div>
-            <div class="commit-line"><b>改动构成</b> <span class="commit-breakdown">${stat.breakdownHtml}</span></div>
+            <div class="hint meta-empty${META_FIELDS.some(([key]) => state.metaFields[key] !== false) ? " hidden" : ""}">未选择显示内容；右键可勾选</div>
+            <div class="${metaFieldClass("hash")}" data-meta-field="hash"><b>提交号</b> <button type="button" class="hash-copy" title="复制完整提交号">${esc(d.hash)}</button></div>
+            <div class="${metaFieldClass("parents")}" data-meta-field="parents"><b>父提交</b> ${parentHtml}</div>
+            <div class="${metaFieldClass("author")}" data-meta-field="author"><b>作者</b> ${esc(d.author)} &lt;${esc(d.email)}&gt;</div>
+            <div class="${metaFieldClass("date")}" data-meta-field="date"><b>日期</b> ${esc(fmtDate(d.date))}</div>
+            <div class="${metaFieldClass("tags")}" data-meta-field="tags"><b>标签</b> ${refsHtml(d.refs)}</div>
+            <div class="${metaFieldClass("stat")}" data-meta-field="stat"><b>改动规模</b> ${esc(`${stat.files} 文件 · +${stat.additions} −${stat.deletions}`)}</div>
+            <div class="${metaFieldClass("breakdown")}" data-meta-field="breakdown"><b>改动构成</b> <span class="commit-breakdown">${stat.breakdownHtml}</span></div>
           </div>
           <div class="commit-message">${esc(message)}</div>`;
         const copyHash = () => window.GitCtx && GitCtx.copy(d.hash);
@@ -855,11 +959,7 @@
           toggle.setAttribute("aria-expanded", String(open));
         };        meta.oncontextmenu = (e) => {
           e.preventDefault();
-          if (!window.GitCtx) return;
-          GitCtx.menu(e, [
-            { label: "复制提交号", run: () => GitCtx.copy(d.hash) },
-            { label: "复制提交说明", run: () => GitCtx.copy(message) },
-          ]);
+          openMetaMenu(e, d, message);
         };
         state.files = d.files || [];
         if (state.files.length) {
