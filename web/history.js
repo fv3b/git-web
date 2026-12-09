@@ -15,6 +15,8 @@
     graph: 0, stat: 110, date: 150, author: 160, hash: 88,
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
+    statFiles: true,
+    statLines: true,
   };
 
   function defaultColumnState() {
@@ -25,12 +27,21 @@
     };
   }
 
+  function statVisible(cols) {
+    return cols.statFiles !== false || cols.statLines !== false;
+  }
+
+  function optionalVisible(cols, key) {
+    if (key === "stat") return statVisible(cols);
+    return cols.visible[key] !== false;
+  }
+
   function visibleOrder(cols) {
     const order = (cols.order || []).filter((key) => OPTIONAL_COLS.includes(key));
     for (const key of OPTIONAL_COLS) if (!order.includes(key)) order.push(key);
     return [
       ...FIXED_COLS,
-      ...order.filter((key) => cols.visible[key] !== false),
+      ...order.filter((key) => optionalVisible(cols, key)),
     ];
   }
 
@@ -48,6 +59,9 @@
       for (const key of OPTIONAL_COLS) if (!order.includes(key)) order.push(key);
       const visible = {};
       for (const key of OPTIONAL_COLS) visible[key] = saved.visible ? saved.visible[key] !== false : true;
+      const oldStatVisible = !saved.visible || saved.visible.stat !== false;
+      const statFiles = saved.statFiles == null ? oldStatVisible : saved.statFiles !== false;
+      const statLines = saved.statLines == null ? oldStatVisible : saved.statLines !== false;
       return {
         graph: Math.max(0, Number(saved.graph) || 0),
         stat: num("stat", DEFAULT_COLS.stat, 80, 220),
@@ -56,6 +70,8 @@
         hash: num("hash", DEFAULT_COLS.hash, 60, 160),
         order,
         visible,
+        statFiles,
+        statLines,
       };
     } catch (error) {
       return defaultColumnState();
@@ -71,7 +87,9 @@
         author: cols.author,
         hash: cols.hash,
         order: [...(cols.order || OPTIONAL_COLS)],
-        visible: { ...cols.visible },
+        visible: { ...cols.visible, stat: statVisible(cols) },
+        statFiles: cols.statFiles !== false,
+        statLines: cols.statLines !== false,
       }));
     } catch (error) { /* storage may be unavailable */ }
   }
@@ -206,9 +224,13 @@
     }
 
     function statText(c) {
+      const showFiles = state.cols.statFiles !== false;
+      const showLines = state.cols.statLines !== false;
       if (!c || !c.files_changed) return "—";
-      const lines = `+${c.additions || 0} −${c.deletions || 0}`;
-      return `${c.files_changed} 文件 · ${lines}`;
+      const bits = [];
+      if (showFiles) bits.push(`${c.files_changed} 文件`);
+      if (showLines) bits.push(`+${c.additions || 0} −${c.deletions || 0}`);
+      return bits.length ? bits.join(" · ") : "—";
     }
 
     function statTitle(c) {
@@ -231,7 +253,8 @@
           return `<div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>`;
         }
         if (key === "stat") {
-          return `<div class="col-stat" title="未提交改动，行数未统计">${state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>`;
+          const showFiles = state.cols.statFiles !== false;
+          return `<div class="col-stat" title="未提交改动，行数未统计">${showFiles && state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>`;
         }
         if (key === "date") return `<div class="col-date">当前</div>`;
         if (key === "author") return `<div class="col-author">工作副本</div>`;
@@ -351,14 +374,17 @@
         }
         for (const key of state.cols.order) {
           const row = document.createElement("div");
-          row.className = "history-col-row";
-          const check = document.createElement("input");
-          check.type = "checkbox";
-          check.checked = state.cols.visible[key] !== false;
-          check.onchange = () => {
-            state.cols.visible[key] = check.checked;
-            commitLayout();
-          };
+          row.className = "history-col-row" + (key === "stat" ? " stat" : "");
+          let check = null;
+          if (key !== "stat") {
+            check = document.createElement("input");
+            check.type = "checkbox";
+            check.checked = state.cols.visible[key] !== false;
+            check.onchange = () => {
+              state.cols.visible[key] = check.checked;
+              commitLayout();
+            };
+          }
           const name = document.createElement("span");
           name.className = "history-col-name";
           name.textContent = COL_LABEL[key];
@@ -387,7 +413,30 @@
             commitLayout();
           };
           actions.append(up, down);
-          row.append(check, name, actions);
+          if (key === "stat") {
+            const parts = [
+              ["statFiles", "文件数"],
+              ["statLines", "行数"],
+            ];
+            for (const [prop, label] of parts) {
+              const toggle = document.createElement("label");
+              toggle.className = "history-col-toggle";
+              const input = document.createElement("input");
+              input.type = "checkbox";
+              input.checked = state.cols[prop] !== false;
+              input.onchange = () => {
+                state.cols[prop] = input.checked;
+                state.cols.visible.stat = statVisible(state.cols);
+                commitLayout();
+              };
+              toggle.append(input, document.createTextNode(label));
+              row.appendChild(toggle);
+            }
+            row.prepend(name);
+          } else {
+            row.append(check, name);
+          }
+          row.appendChild(actions);
           box.appendChild(row);
         }
         const reset = document.createElement("button");
