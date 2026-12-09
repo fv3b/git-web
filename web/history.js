@@ -8,11 +8,11 @@
   const LS_COLS = "git-web.historyCols";
   const OPTIONAL_COLS = ["stat", "date", "author", "hash"];
   const FIXED_COLS = ["graph", "desc"];
-  const COL_LABEL = { graph: "图", desc: "说明", stat: "规模", date: "日期", author: "作者", hash: "提交" };
+  const COL_LABEL = { graph: "图", desc: "说明", stat: "改动规模", date: "日期", author: "作者", hash: "提交" };
   const COL_MIN = { graph: 40, desc: 220, stat: 80, date: 90, author: 60, hash: 60 };
   const COL_MAX = { stat: 220, date: 300, author: 300, hash: 160 };
   const DEFAULT_COLS = {
-    graph: 0, stat: 110, date: 150, author: 160, hash: 88,
+    graph: 0, stat: 110, date: 150, author: 110, hash: 88,
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
     statFiles: true,
@@ -375,16 +375,19 @@
         for (const key of state.cols.order) {
           const row = document.createElement("div");
           row.className = "history-col-row" + (key === "stat" ? " stat" : "");
-          let check = null;
-          if (key !== "stat") {
-            check = document.createElement("input");
-            check.type = "checkbox";
-            check.checked = state.cols.visible[key] !== false;
-            check.onchange = () => {
+          const check = document.createElement("input");
+          check.type = "checkbox";
+          check.checked = key === "stat" ? statVisible(state.cols) : state.cols.visible[key] !== false;
+          check.onchange = () => {
+            if (key === "stat") {
+              state.cols.statFiles = check.checked;
+              state.cols.statLines = check.checked;
+              state.cols.visible.stat = check.checked;
+            } else {
               state.cols.visible[key] = check.checked;
-              commitLayout();
-            };
-          }
+            }
+            commitLayout();
+          };
           const name = document.createElement("span");
           name.className = "history-col-name";
           name.textContent = COL_LABEL[key];
@@ -413,14 +416,17 @@
             commitLayout();
           };
           actions.append(up, down);
+          row.append(check, name);
           if (key === "stat") {
+            const sub = document.createElement("span");
+            sub.className = "history-col-subchecks";
             const parts = [
               ["statFiles", "文件数"],
               ["statLines", "行数"],
             ];
             for (const [prop, label] of parts) {
               const toggle = document.createElement("label");
-              toggle.className = "history-col-toggle";
+              toggle.className = "history-col-subcheck";
               const input = document.createElement("input");
               input.type = "checkbox";
               input.checked = state.cols[prop] !== false;
@@ -430,11 +436,9 @@
                 commitLayout();
               };
               toggle.append(input, document.createTextNode(label));
-              row.appendChild(toggle);
+              sub.appendChild(toggle);
             }
-            row.prepend(name);
-          } else {
-            row.append(check, name);
+            row.appendChild(sub);
           }
           row.appendChild(actions);
           box.appendChild(row);

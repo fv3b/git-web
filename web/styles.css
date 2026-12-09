@@ -553,8 +553,9 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .history-col-row:hover { background: var(--hover); }
 .history-col-row input { margin: 0; }
 .history-col-name { flex: 1; }
-.history-col-row.stat .history-col-name { flex: 0 0 auto; }
-.history-col-toggle { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.history-col-subchecks { display: inline-flex; align-items: center; gap: 4px; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); opacity: .78; }
+.history-col-subcheck { display: inline-flex; align-items: center; gap: 2px; color: var(--faint); font-size: 10px; white-space: nowrap; }
+.history-col-subcheck input { width: 11px; height: 11px; margin: 0; }
 .history-col-lock { color: var(--faint); font-size: 10px; }
 .history-col-actions { display: inline-flex; gap: 2px; }
 .history-col-actions button { width: 20px; height: 20px; padding: 0; border: 1px solid var(--line); border-radius: 3px; background: var(--field); color: var(--muted); font-size: 11px; line-height: 1; }
