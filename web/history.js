@@ -12,7 +12,7 @@
   const COL_MIN = { graph: 40, desc: 220, stat: 64, date: 90, author: 60, hash: 60 };
   const COL_MAX = { stat: 160, date: 300, author: 300, hash: 160 };
   const DEFAULT_COLS = {
-    graph: 0, stat: 80, date: 140, author: 80, hash: 88,
+    graph: 0, stat: 80, date: 140, author: 64, hash: 88,
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
     statMode: "lines",
