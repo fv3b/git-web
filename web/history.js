@@ -6,25 +6,59 @@
   const LS_DETAIL = "git-web.historyDetailH";
   const LS_META = "git-web.historyMetaH";
   const LS_COLS = "git-web.historyCols";
-  const DEFAULT_COLS = { graph: 0, stat: 110, date: 150, author: 160, hash: 88 };
+  const OPTIONAL_COLS = ["stat", "date", "author", "hash"];
+  const FIXED_COLS = ["graph", "desc"];
+  const COL_LABEL = { graph: "图", desc: "说明", stat: "规模", date: "日期", author: "作者", hash: "提交" };
+  const COL_MIN = { graph: 40, desc: 220, stat: 80, date: 90, author: 60, hash: 60 };
+  const COL_MAX = { stat: 220, date: 300, author: 300, hash: 160 };
+  const DEFAULT_COLS = {
+    graph: 0, stat: 110, date: 150, author: 160, hash: 88,
+    order: [...OPTIONAL_COLS],
+    visible: { stat: true, date: true, author: true, hash: true },
+  };
+
+  function defaultColumnState() {
+    return {
+      ...DEFAULT_COLS,
+      order: [...DEFAULT_COLS.order],
+      visible: { ...DEFAULT_COLS.visible },
+    };
+  }
+
+  function visibleOrder(cols) {
+    const order = (cols.order || []).filter((key) => OPTIONAL_COLS.includes(key));
+    for (const key of OPTIONAL_COLS) if (!order.includes(key)) order.push(key);
+    return [
+      ...FIXED_COLS,
+      ...order.filter((key) => cols.visible[key] !== false),
+    ];
+  }
 
   function loadCols() {
     try {
       const saved = JSON.parse(localStorage.getItem(LS_COLS) || "null");
-      if (!saved || typeof saved !== "object") return { ...DEFAULT_COLS };
+      if (!saved || typeof saved !== "object") return defaultColumnState();
       const num = (key, fallback, min, max) => {
         const value = Number(saved[key]);
         return Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
       };
+      const order = Array.isArray(saved.order)
+        ? saved.order.filter((key) => OPTIONAL_COLS.includes(key))
+        : [];
+      for (const key of OPTIONAL_COLS) if (!order.includes(key)) order.push(key);
+      const visible = {};
+      for (const key of OPTIONAL_COLS) visible[key] = saved.visible ? saved.visible[key] !== false : true;
       return {
         graph: Math.max(0, Number(saved.graph) || 0),
         stat: num("stat", DEFAULT_COLS.stat, 80, 220),
         date: num("date", DEFAULT_COLS.date, 90, 300),
         author: num("author", DEFAULT_COLS.author, 60, 300),
         hash: num("hash", DEFAULT_COLS.hash, 60, 160),
+        order,
+        visible,
       };
     } catch (error) {
-      return { ...DEFAULT_COLS };
+      return defaultColumnState();
     }
   }
 
@@ -36,6 +70,8 @@
         date: cols.date,
         author: cols.author,
         hash: cols.hash,
+        order: [...(cols.order || OPTIONAL_COLS)],
+        visible: { ...cols.visible },
       }));
     } catch (error) { /* storage may be unavailable */ }
   }
@@ -68,9 +104,7 @@
             <span id="hist-count" class="hint"></span>
           </div>
           <div class="commit-table-wrap" id="commit-scroll">
-            <div class="commit-head">
-              <div class="col-graph">图</div><div class="col-desc">说明</div><div class="col-stat">规模</div><div class="col-date">日期</div><div class="col-author">作者</div><div class="col-hash">提交</div>
-            </div>
+            <div class="commit-head"></div>
             <div class="commit-body" id="commit-body"></div>
           </div>
           <div class="split-h" id="history-split" role="separator" aria-orientation="horizontal" title="拖动调整提交列表 / 详情高度"></div>
@@ -94,7 +128,11 @@
     detail.style.height = state.detailH + "px";
     detail.style.setProperty("--meta-h", state.metaH + "%");
     detail.style.setProperty("--history-side-w", state.sideW + "%");
-    bindColumnResizers();
+    renderHeader();
+    root.querySelector(".commit-head").addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      openColumnMenu(e);
+    });
 
     function currentBranch() {
       return ((window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {}).branch || "";
@@ -182,17 +220,24 @@
       const step = (window.GitGraph && window.GitGraph.LANE_STEP) || 13;
       const x = 16 + (lane || 0) * step;
       const w = Math.max(32, x + 16);
-      return `<div class="commit-row uncommitted" data-hash="__worktree__" title="点击回到文件状态">
-        <div class="col-graph"><svg width="${w}" height="28" viewBox="0 0 ${w} 28" aria-hidden="true">
-          <circle cx="${x}" cy="14" r="5" fill="var(--bg, #fff)" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5"/>
-          <path d="M${x} 19 L${x} 28" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
-        </svg></div>
-        <div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>
-        <div class="col-stat" title="未提交改动，行数未统计">${state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>
-        <div class="col-date">当前</div>
-        <div class="col-author">工作副本</div>
-        <div class="col-hash">—</div>
-      </div>`;
+      const cells = visibleOrder(state.cols).map((key) => {
+        if (key === "graph") {
+          return `<div class="col-graph"><svg width="${w}" height="28" viewBox="0 0 ${w} 28" aria-hidden="true">
+            <circle cx="${x}" cy="14" r="5" fill="var(--bg, #fff)" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5"/>
+            <path d="M${x} 19 L${x} 28" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
+          </svg></div>`;
+        }
+        if (key === "desc") {
+          return `<div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>`;
+        }
+        if (key === "stat") {
+          return `<div class="col-stat" title="未提交改动，行数未统计">${state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>`;
+        }
+        if (key === "date") return `<div class="col-date">当前</div>`;
+        if (key === "author") return `<div class="col-author">工作副本</div>`;
+        return `<div class="col-hash">—</div>`;
+      }).join("");
+      return `<div class="commit-row uncommitted" data-hash="__worktree__" title="点击回到文件状态">${cells}</div>`;
     }
 
     function applyColumnWidths() {
@@ -200,81 +245,197 @@
       if (!wrap) return;
       const lane = Math.max(32, state.laneW || 32);
       const available = wrap.clientWidth || 0;
-      const date = Math.max(90, Math.min(300, Number(state.cols.date) || DEFAULT_COLS.date));
-      const stat = Math.max(80, Math.min(220, Number(state.cols.stat) || DEFAULT_COLS.stat));
-      const author = Math.max(60, Math.min(300, Number(state.cols.author) || DEFAULT_COLS.author));
-      const hash = Math.max(60, Math.min(160, Number(state.cols.hash) || DEFAULT_COLS.hash));
-      const graph = Math.max(40, Number(state.cols.graph) || lane);
-      const desc = Math.max(220, available - graph - stat - date - author - hash);
-      wrap.style.setProperty("--graph-width", `${graph}px`);
-      wrap.style.setProperty("--history-desc-w", `${desc}px`);
-      wrap.style.setProperty("--history-stat-w", `${stat}px`);
-      wrap.style.setProperty("--history-date-w", `${date}px`);
-      wrap.style.setProperty("--history-author-w", `${author}px`);
-      wrap.style.setProperty("--history-hash-w", `${hash}px`);
+      const graph = Math.max(COL_MIN.graph, Number(state.cols.graph) || lane);
+      const widths = { graph };
+      for (const key of OPTIONAL_COLS) {
+        widths[key] = Math.max(
+          COL_MIN[key],
+          Math.min(COL_MAX[key] || Infinity, Number(state.cols[key]) || DEFAULT_COLS[key]),
+        );
+      }
+      const order = visibleOrder(state.cols);
+      const optionalWidth = order
+        .filter((key) => key !== "graph" && key !== "desc")
+        .reduce((sum, key) => sum + widths[key], 0);
+      const desc = Math.max(COL_MIN.desc, available - graph - optionalWidth);
+      widths.desc = desc;
+      const template = order.map((key) => `${widths[key]}px`).join(" ");
+      wrap.style.setProperty("--history-cols", template);
       const head = root.querySelector(".commit-head");
-      if (head) head.style.width = `${graph + desc + stat + date + author + hash}px`;
-      state.cols.stat = stat;
-      state.cols.date = date;
-      state.cols.author = author;
-      state.cols.hash = hash;
-      state.currentCols = { graph, desc, stat, date, author, hash, lane, available };
+      const total = order.reduce((sum, key) => sum + widths[key], 0);
+      if (head) head.style.width = `${total}px`;
+      state.cols.graph = graph;
+      state.cols.stat = widths.stat;
+      state.cols.date = widths.date;
+      state.cols.author = widths.author;
+      state.cols.hash = widths.hash;
+      state.currentCols = { order, widths, lane, available };
     }
 
     function resizeBoundary(kind, delta, start) {
-      if (!start) return;
-      const step = (value, min, max) => Math.max(min, Math.min(max, value));
+      if (!start || !start.widths || !start.order) return;
+      const idx = start.order.indexOf(kind);
+      if (idx < 0 || idx >= start.order.length - 1) return;
+      const next = start.order[idx + 1];
+      const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+      const minOf = (key) => COL_MIN[key] || 40;
+      const maxOf = (key) => COL_MAX[key] || Infinity;
       if (kind === "graph") {
-        const graph = step(start.graph + delta, 40, start.graph + start.desc - 220);
-        state.cols.graph = graph;
-      } else if (kind === "desc") {
-        const desc = step(start.desc + delta, 220, start.desc + start.stat - 80);
-        state.cols.stat = start.stat - (desc - start.desc);
-      } else if (kind === "stat") {
-        const stat = step(start.stat + delta, 80, start.stat + start.date - 90);
-        state.cols.stat = stat;
-        state.cols.date = start.date - (stat - start.stat);
-      } else if (kind === "date") {
-        const date = step(start.date + delta, 90, start.date + start.author - 60);
-        state.cols.date = date;
-        state.cols.author = start.author - (date - start.date);
-      } else if (kind === "author") {
-        const author = step(start.author + delta, 60, start.author + start.hash - 60);
-        state.cols.author = author;
-        state.cols.hash = start.hash - (author - start.author);
+        const cur = start.widths.graph;
+        const maxDelta = start.widths.desc - minOf("desc");
+        const d = clamp(delta, minOf("graph") - cur, maxDelta);
+        state.cols.graph = cur + d;
+        applyColumnWidths();
+        return;
       }
+      if (kind === "desc") {
+        const nextWidth = start.widths[next];
+        const low = Math.max(minOf("desc") - start.widths.desc, nextWidth - maxOf(next));
+        const high = nextWidth - minOf(next);
+        const d = clamp(delta, low, high);
+        state.cols[next] = nextWidth - d;
+        applyColumnWidths();
+        return;
+      }
+      const cur = start.widths[kind];
+      const nextWidth = start.widths[next];
+      const low = Math.max(minOf(kind) - cur, nextWidth - maxOf(next));
+      const high = Math.min(maxOf(kind) - cur, nextWidth - minOf(next));
+      const d = clamp(delta, low, high);
+      state.cols[kind] = cur + d;
+      state.cols[next] = nextWidth - d;
       applyColumnWidths();
     }
 
-    function bindColumnResizers() {
+    function renderHeader() {
       const head = root.querySelector(".commit-head");
       if (!head) return;
-      const definitions = [
-        { kind: "graph", label: "图" },
-        { kind: "desc", label: "说明" },
-        { kind: "stat", label: "规模" },
-        { kind: "date", label: "日期" },
-        { kind: "author", label: "作者" },
-      ];
-      for (const def of definitions) {
-        const cell = head.querySelector(`.col-${def.kind}`);
+      const order = visibleOrder(state.cols);
+      head.innerHTML = order.map((key) => `<div class="col-${key}">${COL_LABEL[key]}</div>`).join("");
+      bindColumnResizers(order);
+    }
+
+    function openColumnMenu(e) {
+      const old = document.querySelector(".history-col-menu");
+      if (old) old.remove();
+      const box = document.createElement("div");
+      box.className = "history-col-menu";
+      const close = () => {
+        box.remove();
+        document.removeEventListener("mousedown", outside, true);
+        document.removeEventListener("keydown", onKey, true);
+      };
+      const outside = (ev) => {
+        if (!box.contains(ev.target)) close();
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") close();
+      };
+      const commitLayout = () => {
+        saveCols(state.cols);
+        renderHeader();
+        render();
+        draw();
+      };
+      const draw = () => {
+        box.replaceChildren();
+        const title = document.createElement("div");
+        title.className = "history-col-title";
+        title.textContent = "显示列";
+        box.appendChild(title);
+        for (const key of FIXED_COLS) {
+          const row = document.createElement("div");
+          row.className = "history-col-row fixed";
+          row.innerHTML = `<input type="checkbox" checked disabled><span class="history-col-name">${COL_LABEL[key]}</span><span class="history-col-lock">固定</span>`;
+          box.appendChild(row);
+        }
+        for (const key of state.cols.order) {
+          const row = document.createElement("div");
+          row.className = "history-col-row";
+          const check = document.createElement("input");
+          check.type = "checkbox";
+          check.checked = state.cols.visible[key] !== false;
+          check.onchange = () => {
+            state.cols.visible[key] = check.checked;
+            commitLayout();
+          };
+          const name = document.createElement("span");
+          name.className = "history-col-name";
+          name.textContent = COL_LABEL[key];
+          const actions = document.createElement("span");
+          actions.className = "history-col-actions";
+          const up = document.createElement("button");
+          up.type = "button";
+          up.textContent = "↑";
+          up.title = "上移";
+          up.disabled = state.cols.order.indexOf(key) === 0;
+          up.onclick = () => {
+            const i = state.cols.order.indexOf(key);
+            if (i <= 0) return;
+            [state.cols.order[i - 1], state.cols.order[i]] = [state.cols.order[i], state.cols.order[i - 1]];
+            commitLayout();
+          };
+          const down = document.createElement("button");
+          down.type = "button";
+          down.textContent = "↓";
+          down.title = "下移";
+          down.disabled = state.cols.order.indexOf(key) === state.cols.order.length - 1;
+          down.onclick = () => {
+            const i = state.cols.order.indexOf(key);
+            if (i < 0 || i >= state.cols.order.length - 1) return;
+            [state.cols.order[i + 1], state.cols.order[i]] = [state.cols.order[i], state.cols.order[i + 1]];
+            commitLayout();
+          };
+          actions.append(up, down);
+          row.append(check, name, actions);
+          box.appendChild(row);
+        }
+        const reset = document.createElement("button");
+        reset.type = "button";
+        reset.className = "history-col-reset";
+        reset.textContent = "重置列顺序和显示";
+        reset.onclick = () => {
+          state.cols = defaultColumnState();
+          commitLayout();
+        };
+        box.appendChild(reset);
+      };
+      draw();
+      document.body.appendChild(box);
+      const r = box.getBoundingClientRect();
+      box.style.left = `${Math.min(Math.max(4, e.clientX), Math.max(4, window.innerWidth - r.width - 8))}px`;
+      box.style.top = `${Math.min(Math.max(4, e.clientY), Math.max(4, window.innerHeight - r.height - 8))}px`;
+      setTimeout(() => {
+        document.addEventListener("mousedown", outside, true);
+        document.addEventListener("keydown", onKey, true);
+      }, 0);
+    }
+
+    function bindColumnResizers(order) {
+      const head = root.querySelector(".commit-head");
+      if (!head) return;
+      for (const kind of order.slice(0, -1)) {
+        const cell = head.querySelector(`.col-${kind}`);
         if (!cell) continue;
         const handle = document.createElement("span");
         handle.className = "col-resizer";
-        handle.dataset.col = def.kind;
+        handle.dataset.col = kind;
         handle.tabIndex = 0;
         handle.setAttribute("role", "separator");
         handle.setAttribute("aria-orientation", "vertical");
-        handle.setAttribute("aria-label", `调整${def.label}列宽`);
-        handle.title = `拖动调整${def.label}列宽；双击恢复默认`;
+        handle.setAttribute("aria-label", `调整${COL_LABEL[kind]}列宽`);
+        handle.title = `拖动调整${COL_LABEL[kind]}列宽；双击恢复默认`;
         handle.addEventListener("pointerdown", (event) => {
           if (event.button !== 0 || !state.currentCols) return;
           event.preventDefault();
-          const start = { ...state.currentCols };
+          const start = {
+            order: [...state.currentCols.order],
+            widths: { ...state.currentCols.widths },
+          };
           const startX = event.clientX;
           handle.classList.add("dragging");
           try { handle.setPointerCapture(event.pointerId); } catch (error) {}
-          const move = (ev) => resizeBoundary(def.kind, ev.clientX - startX, start);
+          const move = (ev) => resizeBoundary(kind, ev.clientX - startX, start);
           const finish = () => {
             handle.classList.remove("dragging");
             window.removeEventListener("pointermove", move);
@@ -290,12 +451,18 @@
           if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
           event.preventDefault();
           const delta = (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 30 : 10);
-          resizeBoundary(def.kind, delta, state.currentCols ? { ...state.currentCols } : null);
+          if (!state.currentCols) return;
+          const start = {
+            order: [...state.currentCols.order],
+            widths: { ...state.currentCols.widths },
+          };
+          resizeBoundary(kind, delta, start);
           saveCols(state.cols);
         });
         handle.addEventListener("dblclick", () => {
-          state.cols = { ...DEFAULT_COLS };
-          applyColumnWidths();
+          state.cols = defaultColumnState();
+          renderHeader();
+          render();
           saveCols(state.cols);
         });
         cell.appendChild(handle);
@@ -313,14 +480,15 @@
       for (let i = 0; i < visible; i++) {
         const c = state.commits[i];
         const sel = state.selected === c.hash ? " selected" : "";
-        rows.push(`<div class="commit-row${sel}" data-hash="${esc(c.hash)}">
-          <div class="col-graph"></div>
-          <div class="col-desc">${refsHtml(c.refs)}<span class="subject">${esc(c.subject)}</span></div>
-          <div class="col-stat" title="${esc(statTitle(c))}">${esc(statText(c))}</div>
-          <div class="col-date">${esc(fmtDate(c.date))}</div>
-          <div class="col-author" title="${esc(c.email)}">${esc(c.author)}</div>
-          <div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>
-        </div>`);
+        const cells = visibleOrder(state.cols).map((key) => {
+          if (key === "graph") return `<div class="col-graph"></div>`;
+          if (key === "desc") return `<div class="col-desc">${refsHtml(c.refs)}<span class="subject">${esc(c.subject)}</span></div>`;
+          if (key === "stat") return `<div class="col-stat" title="${esc(statTitle(c))}">${esc(statText(c))}</div>`;
+          if (key === "date") return `<div class="col-date">${esc(fmtDate(c.date))}</div>`;
+          if (key === "author") return `<div class="col-author" title="${esc(c.email)}">${esc(c.author)}</div>`;
+          return `<div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>`;
+        }).join("");
+        rows.push(`<div class="commit-row${sel}" data-hash="${esc(c.hash)}">${cells}</div>`);
       }
       const firstLane = layout.rows.length ? layout.rows[0].lane : 0;
       body.innerHTML = `<div class="commit-graph">${svg}</div>` + (showUncommitted ? uncommittedRow(firstLane) : "") + rows.join("");
