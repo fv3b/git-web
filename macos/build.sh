@@ -83,17 +83,10 @@ make_icon 512 icon_512x512.png
 make_icon 1024 icon_512x512@2x.png
 iconutil -c icns "$BUILD/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 
-say "签名（ad-hoc）"
-# A Developer ID certificate is not required for local use.  Ad-hoc signing
-# keeps macOS happy about the bundle structure; the first launch still needs
-# the usual right-click -> Open because the app is not notarized.
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP" >/dev/null
-codesign --verify --deep --strict "$APP" >/dev/null 2>&1 || true
-
 say "自检：用打包后的运行时启动服务"
 PORT_FILE="$BUILD/selftest.port"
 rm -f "$PORT_FILE"
-"$APP/Contents/Resources/python/bin/python3" \
+PYTHONDONTWRITEBYTECODE=1 "$APP/Contents/Resources/python/bin/python3" \
   "$APP/Contents/Resources/server/server.py" \
   --port 0 --port-file "$PORT_FILE" >"$BUILD/selftest.log" 2>&1 &
 SERVER_PID=$!
@@ -114,6 +107,16 @@ kill "$SERVER_PID" >/dev/null 2>&1 || true
 rm -f "$PORT_FILE"
 trap - EXIT
 say "自检通过：$HEALTH"
+
+# The self-test must not leave __pycache__ inside the bundle: it would break
+# the code signature seal.  Clean it, then sign the final bundle.
+find "$APP/Contents/Resources/server" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
+say "签名（ad-hoc）"
+# A Developer ID certificate is not required for local use.  Ad-hoc signing
+# keeps macOS happy about the bundle structure; the first launch still needs
+# the usual right-click -> Open because the app is not notarized.
+codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || codesign --force --sign - "$APP" >/dev/null
+codesign --verify --deep --strict "$APP" >/dev/null || fail "应用签名校验失败"
 
 if [ "${SKIP_DMG:-0}" != "1" ]; then
   say "制作 DMG"
