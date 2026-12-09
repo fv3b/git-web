@@ -6,6 +6,7 @@
   const LS_DETAIL = "git-web.historyDetailH";
   const LS_META = "git-web.historyMetaH";
   const LS_COLS = "git-web.historyCols";
+  const LS_META_OPEN = "git-web.historyMetaOpen";
   const OPTIONAL_COLS = ["stat", "date", "author", "hash"];
   const FIXED_COLS = ["graph", "desc"];
   const COL_LABEL = { graph: "图", desc: "说明", stat: "改动规模", date: "日期", author: "作者", hash: "提交" };
@@ -95,6 +96,14 @@
     } catch (error) { /* storage may be unavailable */ }
   }
 
+  function readMetaOpen() {
+    try { return localStorage.getItem(LS_META_OPEN) === "1"; } catch (error) { return false; }
+  }
+
+  function writeMetaOpen(open) {
+    try { localStorage.setItem(LS_META_OPEN, open ? "1" : "0"); } catch (error) {}
+  }
+
   function mount(root, repo, info, pathFilter, options) {
     const opts = options || {};
     const state = {
@@ -110,6 +119,7 @@
       cols: loadCols(),
       laneW: 160,
       currentCols: null,
+      metaOpen: readMetaOpen(),
     };
     root.innerHTML = `
       <div class="history embedded">
@@ -763,11 +773,19 @@
       const labels = order
         .filter((code) => counts[code])
         .map((code) => `${window.GitBadges ? GitBadges.statusLabel(code) : code} ${counts[code]}`);
+      const breakdownHtml = order
+        .filter((code) => counts[code])
+        .map((code) => {
+          const label = window.GitBadges ? GitBadges.statusLabel(code) : code;
+          return `<span class="st st-${esc(code.toLowerCase())}">${counts[code]} ${esc(label)}</span>`;
+        })
+        .join(" ");
       return {
         files: list.length,
         additions,
         deletions,
         breakdown: labels.join(" · ") || "—",
+        breakdownHtml: breakdownHtml || "—",
         title: `${list.length} 个文件，新增 ${additions} 行，删除 ${deletions} 行${labels.length ? `；${labels.join(" · ")}` : ""}`,
       };
     }
@@ -797,22 +815,28 @@
         const parentHtml = parents.length
           ? parents.map((p) => `<button type="button" class="parent-link" data-parent="${esc(p)}" title="切换到父提交 ${esc(p)}">${esc(p.slice(0, 7))}</button>`).join(" ")
           : "—";
+        const detailsClass = state.metaOpen ? "" : " hidden";
+        meta.classList.toggle("details-open", state.metaOpen);
         meta.innerHTML = `
           <div class="commit-summary">
             <button type="button" class="commit-short" title="复制完整提交号">${esc(d.hash.slice(0, 7))}</button>
-            <span class="commit-size" title="${esc(stat.title)}">${esc(`改动规模 ${stat.files} 文件 · +${stat.additions} −${stat.deletions}`)}</span>
+            <span class="commit-summary-sep">·</span>
+            <span class="commit-summary-date">${esc(fmtDate(d.date))}</span>
+            <span class="commit-summary-sep">·</span>
+            <span class="commit-summary-author" title="${esc(d.email)}">${esc(d.author)}</span>
             <span class="sp"></span>
-            <button type="button" class="link-btn commit-detail-toggle" aria-expanded="false">详情 ▸</button>
+            <button type="button" class="link-btn commit-detail-toggle" aria-expanded="${state.metaOpen ? "true" : "false"}">${state.metaOpen ? "收起 ▴" : "详情 ▸"}</button>
           </div>
-          <div class="commit-message">${esc(message)}</div>
-          <div class="commit-details hidden">
+          <div class="commit-details${detailsClass}">
             <div class="commit-line"><b>提交号</b> <button type="button" class="hash-copy" title="复制完整提交号">${esc(d.hash)}</button></div>
             <div class="commit-line"><b>父提交</b> ${parentHtml}</div>
             <div class="commit-line"><b>作者</b> ${esc(d.author)} &lt;${esc(d.email)}&gt;</div>
             <div class="commit-line"><b>日期</b> ${esc(fmtDate(d.date))}</div>
             <div class="commit-line"><b>标签</b> ${refsHtml(d.refs)}</div>
-            <div class="commit-line"><b>改动构成</b> ${esc(stat.breakdown)}</div>
-          </div>`;
+            <div class="commit-line"><b>改动规模</b> ${esc(`${stat.files} 文件 · +${stat.additions} −${stat.deletions}`)}</div>
+            <div class="commit-line"><b>改动构成</b> <span class="commit-breakdown">${stat.breakdownHtml}</span></div>
+          </div>
+          <div class="commit-message">${esc(message)}</div>`;
         const copyHash = () => window.GitCtx && GitCtx.copy(d.hash);
         meta.querySelector(".commit-short").onclick = copyHash;
         meta.querySelector(".hash-copy").onclick = copyHash;
@@ -823,7 +847,10 @@
         const toggle = meta.querySelector(".commit-detail-toggle");
         toggle.onclick = () => {
           const open = details.classList.contains("hidden");
+          state.metaOpen = open;
+          writeMetaOpen(open);
           details.classList.toggle("hidden", !open);
+          meta.classList.toggle("details-open", open);
           toggle.textContent = open ? "收起 ▴" : "详情 ▸";
           toggle.setAttribute("aria-expanded", String(open));
         };        meta.oncontextmenu = (e) => {
