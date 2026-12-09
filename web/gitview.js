@@ -1567,7 +1567,7 @@
       state.tagMode = ["local", "all", "sync"].includes(mode) ? mode : "all";
       writeTagMode(state.tagMode);
       renderSidebar();
-      if (state.tagMode === "all" && !state.remoteTagsLoaded) loadRemoteTags();
+      if (state.tagMode === "all") loadRemoteTags();
     };
     const enableSyncMode = async () => {
       if (state.tagMode === "sync") return;
