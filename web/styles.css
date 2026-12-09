@@ -539,12 +539,11 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .commit-row.selected .col-date, .commit-row.selected .col-author, .commit-row.selected .col-hash { color: #e8f1fb; }
 .commit-row.selected .ref-pill { border-color: rgba(255,255,255,.7); color: #fff; }
 .commit-row .col-graph { background: transparent; display: flex; align-items: center; }
+.commit-row > div { align-self: stretch; display: flex; align-items: center; }
 .commit-row .col-desc { display: flex; align-items: center; gap: 5px; }
 .commit-row .subject { overflow: hidden; text-overflow: ellipsis; }
 .commit-row .col-date, .commit-row .col-author, .commit-row .col-hash { color: var(--muted); font-size: 11.5px; }
-.commit-row .col-stat { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; text-align: left; color: var(--muted); font-size: 10.5px; line-height: 1.12; font-variant-numeric: tabular-nums; }
-.commit-row .col-stat .stat-lines.multi { font-size: 9.5px; line-height: 1.08; }
-.commit-row .col-stat .stat-line { display: block; white-space: nowrap; }
+.commit-row .col-stat { text-align: left; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .commit-row.selected .col-stat { color: #e8f1fb; }
 .commit-row.uncommitted .col-desc { font-weight: 600; color: var(--accent); }
 .commit-row.uncommitted .uncommitted-count { font-weight: 400; color: var(--warn); font-size: 10.5px; border: 1px solid var(--warn-line); background: var(--warn-bg); border-radius: 8px; padding: 0 5px; line-height: 15px; }

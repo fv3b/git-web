@@ -9,14 +9,13 @@
   const OPTIONAL_COLS = ["stat", "date", "author", "hash"];
   const FIXED_COLS = ["graph", "desc"];
   const COL_LABEL = { graph: "图", desc: "说明", stat: "改动规模", date: "日期", author: "作者", hash: "提交" };
-  const COL_MIN = { graph: 40, desc: 220, stat: 80, date: 90, author: 60, hash: 60 };
-  const COL_MAX = { stat: 220, date: 300, author: 300, hash: 160 };
+  const COL_MIN = { graph: 40, desc: 220, stat: 64, date: 90, author: 60, hash: 60 };
+  const COL_MAX = { stat: 160, date: 300, author: 300, hash: 160 };
   const DEFAULT_COLS = {
-    graph: 0, stat: 110, date: 150, author: 90, hash: 88,
+    graph: 0, stat: 80, date: 150, author: 80, hash: 88,
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
-    statFiles: true,
-    statLines: true,
+    statMode: "lines",
   };
 
   function defaultColumnState() {
@@ -27,12 +26,8 @@
     };
   }
 
-  function statVisible(cols) {
-    return cols.statFiles !== false || cols.statLines !== false;
-  }
-
   function optionalVisible(cols, key) {
-    if (key === "stat") return statVisible(cols);
+    if (key === "stat") return cols.visible.stat !== false;
     return cols.visible[key] !== false;
   }
 
@@ -59,19 +54,20 @@
       for (const key of OPTIONAL_COLS) if (!order.includes(key)) order.push(key);
       const visible = {};
       for (const key of OPTIONAL_COLS) visible[key] = saved.visible ? saved.visible[key] !== false : true;
-      const oldStatVisible = !saved.visible || saved.visible.stat !== false;
-      const statFiles = saved.statFiles == null ? oldStatVisible : saved.statFiles !== false;
-      const statLines = saved.statLines == null ? oldStatVisible : saved.statLines !== false;
+      if (saved.statFiles === false && saved.statLines === false) visible.stat = false;
+      let statMode = saved.statMode;
+      if (statMode !== "files" && statMode !== "lines") {
+        statMode = saved.statFiles === true && saved.statLines === false ? "files" : "lines";
+      }
       return {
         graph: Math.max(0, Number(saved.graph) || 0),
-        stat: num("stat", DEFAULT_COLS.stat, 80, 220),
+        stat: num("stat", DEFAULT_COLS.stat, COL_MIN.stat, COL_MAX.stat),
         date: num("date", DEFAULT_COLS.date, 90, 300),
         author: num("author", DEFAULT_COLS.author, 60, 300),
         hash: num("hash", DEFAULT_COLS.hash, 60, 160),
         order,
         visible,
-        statFiles,
-        statLines,
+        statMode,
       };
     } catch (error) {
       return defaultColumnState();
@@ -87,9 +83,8 @@
         author: cols.author,
         hash: cols.hash,
         order: [...(cols.order || OPTIONAL_COLS)],
-        visible: { ...cols.visible, stat: statVisible(cols) },
-        statFiles: cols.statFiles !== false,
-        statLines: cols.statLines !== false,
+        visible: { ...cols.visible },
+        statMode: cols.statMode === "files" ? "files" : "lines",
       }));
     } catch (error) { /* storage may be unavailable */ }
   }
@@ -224,14 +219,9 @@
     }
 
     function statHtml(c) {
-      const showFiles = state.cols.statFiles !== false;
-      const showLines = state.cols.statLines !== false;
       if (!c || !c.files_changed) return "—";
-      const parts = [];
-      if (showFiles) parts.push(`<span class="stat-line">${c.files_changed} 文件</span>`);
-      if (showLines) parts.push(`<span class="stat-line">+${c.additions || 0} −${c.deletions || 0}</span>`);
-      if (!parts.length) return "—";
-      return `<span class="stat-lines${parts.length > 1 ? " multi" : ""}">${parts.join("")}</span>`;
+      if (state.cols.statMode === "files") return `${c.files_changed} 文件`;
+      return `${(c.additions || 0) + (c.deletions || 0)} 行`;
     }
 
     function statTitle(c) {
@@ -254,8 +244,7 @@
           return `<div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>`;
         }
         if (key === "stat") {
-          const showFiles = state.cols.statFiles !== false;
-          return `<div class="col-stat" title="未提交改动，行数未统计">${showFiles && state.dirtyCount ? `<span class="stat-line">${state.dirtyCount} 文件</span>` : "—"}</div>`;
+          return `<div class="col-stat" title="未提交改动，行数未统计">${state.cols.statMode === "files" && state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>`;
         }
         if (key === "date") return `<div class="col-date">当前</div>`;
         if (key === "author") return `<div class="col-author">工作副本</div>`;
@@ -378,11 +367,9 @@
           row.className = "history-col-row" + (key === "stat" ? " stat" : "");
           const check = document.createElement("input");
           check.type = "checkbox";
-          check.checked = key === "stat" ? statVisible(state.cols) : state.cols.visible[key] !== false;
+          check.checked = key === "stat" ? state.cols.visible.stat !== false : state.cols.visible[key] !== false;
           check.onchange = () => {
             if (key === "stat") {
-              state.cols.statFiles = check.checked;
-              state.cols.statLines = check.checked;
               state.cols.visible.stat = check.checked;
             } else {
               state.cols.visible[key] = check.checked;
@@ -422,18 +409,19 @@
             const sub = document.createElement("span");
             sub.className = "history-col-subchecks";
             const parts = [
-              ["statFiles", "文件数"],
-              ["statLines", "行数"],
+              ["files", "文件数"],
+              ["lines", "行数"],
             ];
-            for (const [prop, label] of parts) {
+            for (const [mode, label] of parts) {
               const toggle = document.createElement("label");
               toggle.className = "history-col-subcheck";
               const input = document.createElement("input");
-              input.type = "checkbox";
-              input.checked = state.cols[prop] !== false;
+              input.type = "radio";
+              input.name = "history-stat-mode";
+              input.checked = state.cols.statMode === mode;
               input.onchange = () => {
-                state.cols[prop] = input.checked;
-                state.cols.visible.stat = statVisible(state.cols);
+                state.cols.statMode = mode;
+                state.cols.visible.stat = true;
                 commitLayout();
               };
               toggle.append(input, document.createTextNode(label));
