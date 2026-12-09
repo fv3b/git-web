@@ -1,0 +1,20 @@
+Git 工作台（macOS）
+
+安装
+1. 把左边的 GitWeb.app 拖到右边的 Applications（应用程序）文件夹。
+2. 第一次打开：在「应用程序」里右键 GitWeb.app → 打开 → 再点一次「打开」。
+   这是因为应用没有经过 Apple 公证，不是病毒；只需手动放行一次。
+   如果系统提示「无法打开」，到「系统设置 → 隐私与安全性」底部点「仍要打开」。
+   如果提示「已损坏，无法打开」，在终端执行一次：
+   xattr -dr com.apple.quarantine /Applications/GitWeb.app
+
+使用
+- 打开应用后点「打开」，选一个本地 Git 仓库。
+- 每个窗口打开一个仓库；⌘N 新建窗口，⌘O 再打开一个仓库。
+- 右上角「链」按钮、菜单「文件 → 复制当前页面链接」可以复制应用链接。
+  形如：gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=git&tab=status
+  在浏览器、文档或脚本里点这种链接，会新开一个窗口回到同一页面。
+- 菜单「帮助 → 链接怎么用」里有可复制的示例。
+
+卸载
+把 Applications 里的 GitWeb.app 拖到废纸篓即可。仓库文件不会被删除。

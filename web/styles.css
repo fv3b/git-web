@@ -69,7 +69,7 @@
 html, body { height: 100%; }
 body {
   margin: 0;
-  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 13px;
   color: var(--ink);
   background: var(--bg);
@@ -121,6 +121,7 @@ button { cursor: pointer; }
 .view-switch button { border: 0; background: var(--card); padding: 4px 14px; color: var(--muted); }
 .view-switch button.on { background: var(--selected); color: #fff; }
 .theme-btn { flex: none; width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--muted); font-size: 12px; line-height: 1; }
+.theme-btn.link-btn { width: auto; padding: 0 7px; }
 .settings-btn { font-size: 16px; }
 .theme-btn:hover { border-color: var(--accent); color: var(--accent); }
 .btn {
@@ -144,13 +145,20 @@ button { cursor: pointer; }
 .icon-btn.text-btn { width: auto; padding: 0 5px; font-size: 11px; }
 
 /* ---------- home ---------- */
-.home { height: 100%; display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; }
+.home { height: 100%; display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; padding-bottom: 24px; overflow: auto; }
 .home-card { position: relative; width: min(640px, 90vw); border: 1px solid var(--line); background: var(--card); padding: 24px; border-radius: 6px; box-shadow: 0 2px 12px rgba(0,0,0,.06); }
 .home-theme { position: absolute; top: 14px; right: 14px; }
 .home-card h1 { margin: 0 0 6px; font-size: 20px; }
 .home-row { display: flex; gap: 8px; margin: 16px 0; }
 .home-row input { flex: 1; border: 1px solid var(--line); border-radius: 4px; padding: 7px 9px; background: var(--field); color: var(--ink); }
 .home-recent-title { font-weight: 600; margin: 12px 0 6px; }
+.home-links { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+.home-links-title { font-weight: 600; }
+.home-link-row { display: flex; gap: 8px; margin-top: 8px; }
+.link-help { width: min(620px, 72vw); line-height: 1.6; }
+.link-help p { margin: 0 0 10px; }
+.link-example { display: block; margin: 0 0 12px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); color: var(--accent); font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; overflow-wrap: anywhere; cursor: pointer; user-select: all; }
+.link-example:hover { border-color: var(--accent); }
 .recent-row { display: flex; align-items: center; gap: 8px; width: 100%; border-radius: 4px; padding: 0 4px; }
 .recent-row:hover { background: var(--hover); }
 .recent-main { flex: 1; min-width: 0; border: 0; background: transparent; text-align: left; padding: 6px 0; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

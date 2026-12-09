@@ -4,6 +4,7 @@
   const { get, post } = window.GitApi;
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
+  const inApp = /GitWebApp/.test(navigator.userAgent || "");
   const RECENT_KEY = "git-web.recent";
   const THEME_KEY = "git-web.theme";
   const MERGE_MOVES_KEY = "git-web.mergeMoves";
@@ -30,6 +31,7 @@
     setGitLocation, refreshWorktree, openInWorktree,
     getTheme, setTheme: (theme) => applyTheme(theme, { persist: true }),
     mergeMoves,
+    appLink, copyAppLink, showLinkHelp,
   };
 
   function mergeMoves() {
@@ -374,6 +376,66 @@
     }
   }
 
+  // The desktop app registers the `gitweb:` scheme.  A link is the stable
+  // address of one page: repo + view + tab + path, independent of the port the
+  // local server happened to use.
+  function appLink() {
+    if (!state.repo) return "gitweb://open";
+    const parts = [];
+    const add = (key, value) => {
+      if (value !== undefined && value !== null && value !== "") {
+        parts.push(key + "=" + encodeURIComponent(value));
+      }
+    };
+    add("repo", state.repo);
+    add("view", state.view);
+    if (state.view === "git") add("tab", state.tab);
+    if (state.path) add("path", state.path);
+    return "gitweb://open?" + parts.join("&");
+  }
+
+  function copyAppLink() {
+    if (window.GitCtx) GitCtx.copy(appLink());
+  }
+
+  function browserLink() {
+    const url = new URL(location.origin + "/");
+    if (state.repo) url.searchParams.set("repo", state.repo);
+    if (state.repo) url.searchParams.set("view", state.view);
+    if (state.repo && state.view === "git") url.searchParams.set("tab", state.tab);
+    if (state.repo && state.path) url.searchParams.set("path", state.path);
+    return url.toString();
+  }
+
+  function showLinkHelp() {
+    const body = document.createElement("div");
+    body.className = "link-help";
+    body.innerHTML = `
+      <p>每个窗口打开一个仓库。右上角的「链」按钮、菜单「文件 → 复制当前页面链接」或仓库标题右键，都能复制当前页面的<b>应用链接</b>。</p>
+      <p>在浏览器、文档或脚本里打开应用链接，会新开一个窗口回到同一页面：</p>
+      <code class="link-example" id="link-help-app"></code>
+      <p>网页版链接也可以直接打开（需要本地服务正在运行）：</p>
+      <code class="link-example" id="link-help-http"></code>
+      <p class="hint">${inApp ? "当前已在应用内；多个链接可以同时打开多个窗口。" : "装了 macOS 桌面版后，应用链接会直接打开 Git 工作台；没装则先下载 DMG 安装。"}</p>
+    `;
+    const appCode = body.querySelector("#link-help-app");
+    const httpCode = body.querySelector("#link-help-http");
+    appCode.textContent = appLink();
+    httpCode.textContent = browserLink();
+    for (const code of [appCode, httpCode]) {
+      code.title = "点击复制";
+      code.onclick = () => GitCtx.copy(code.textContent);
+    }
+    showModal({
+      title: "用链接打开",
+      body,
+      actions: [
+        { label: "复制应用链接", kind: "primary", onClick: () => GitCtx.copy(appLink()) },
+        { label: "关闭", onClick: () => hideModal() },
+      ],
+    });
+  }
+
   function recent() {
     try { return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]"); } catch (e) { return []; }
   }
@@ -478,12 +540,20 @@
       <div class="home-card">
         <button class="theme-btn home-theme" data-theme-toggle type="button" title="切换到夜间模式" aria-label="切换夜间模式" aria-pressed="false">夜</button>
         <h1>Git 工作台</h1>
-        <p class="hint">打开一个本地仓库；输入框留空时点「打开」可直接选择文件夹，每个网页标签可打开不同仓库。</p>
+        <p class="hint">打开一个本地仓库；输入框留空时点「打开」可直接选择文件夹。每个窗口可以打开不同仓库${inApp ? "，⌘N 新建窗口、⌘O 打开仓库" : ""}。</p>
         <div class="home-row">
-          <input id="home-path" placeholder="C:\\path\\to\\repo" autocomplete="off">
+          <input id="home-path" placeholder="输入或选择仓库路径" autocomplete="off">
           <button id="home-open" class="btn primary">打开</button>
         </div>
         <div class="home-recent"><div class="home-recent-title">最近</div><div id="home-recent-list"></div></div>
+        <div class="home-links">
+          <div class="home-links-title">多窗口与链接</div>
+          <p class="hint">每个窗口打开一个仓库。复制当前页面的应用链接，以后在浏览器、文档或脚本里点开，会直接回到这个页面。</p>
+          <div class="home-link-row">
+            <button class="btn small" id="home-copy-link" type="button">复制首页链接</button>
+            <button class="btn small" id="home-link-help" type="button">链接怎么用？</button>
+          </div>
+        </div>
       </div>`;
     $("app").replaceChildren(wrap);
     const list = $("home-recent-list");
@@ -502,7 +572,7 @@
       open.type = "button";
       open.className = "recent-open";
       open.textContent = "打开文件夹";
-      open.title = "在文件资源管理器中打开";
+      open.title = "在文件管理器中打开";
       open.onclick = (e) => { e.stopPropagation(); openFolder(r); };
       row.append(main, open);
       list.appendChild(row);
@@ -535,6 +605,10 @@
     };
     $("home-open").onclick = openHome;
     $("home-path").addEventListener("keydown", (e) => { if (e.key === "Enter") openHome(); });
+    const homeCopy = $("home-copy-link");
+    if (homeCopy) homeCopy.onclick = copyAppLink;
+    const homeHelp = $("home-link-help");
+    if (homeHelp) homeHelp.onclick = showLinkHelp;
     $("app-head").classList.add("hidden");
     applyTheme(getTheme(), { notify: false });
   }
@@ -620,6 +694,8 @@
   }
 
   $("btn-home").onclick = () => navigate({ repo: "", view: "worktree", tab: "status", path: "" });
+  const linkBtn = $("btn-link");
+  if (linkBtn) linkBtn.onclick = copyAppLink;
   const settingsBtn = $("btn-settings");
   if (settingsBtn) {
     settingsBtn.onclick = (e) => {
@@ -646,6 +722,7 @@
       GitCtx.menu(e, [
         { label: "打开所在文件夹", run: () => openFolder(state.repo) },
         { label: "复制仓库路径", run: () => GitCtx.copy(state.repo) },
+        { label: "复制本页应用链接", run: copyAppLink },
         { label: "复制当前分支", run: () => GitCtx.copy(state.info ? state.info.branch : "") },
         null,
         { label: "回到首页", run: () => navigate({ repo: "", view: "worktree", tab: "status", path: "" }) },
