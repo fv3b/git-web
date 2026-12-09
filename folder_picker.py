@@ -1,12 +1,65 @@
 """Native folder picker for the local git-web UI."""
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
 from paths import ApiError
 
 _LOCK = threading.Lock()
+
+_MACOS_SCRIPT = """
+on run argv
+  set startPath to item 1 of argv
+  try
+    set startFolder to POSIX file startPath as alias
+  on error
+    set startFolder to POSIX file (POSIX path of (path to home folder)) as alias
+  end try
+  try
+    set chosen to choose folder with prompt "选择 Git 仓库" default location startFolder
+  on error number -128
+    return ""
+  end try
+  return POSIX path of chosen
+end run
+"""
+
+
+def _pick_macos(initial: str | None) -> str:
+    start = str(Path.home())
+    if initial:
+        try:
+            candidate = Path(initial).expanduser()
+            if candidate.is_dir():
+                start = str(candidate)
+        except (OSError, ValueError):
+            pass
+    try:
+        proc = subprocess.run(
+            ["osascript", "-e", _MACOS_SCRIPT, start],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=600,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ApiError(504, "picker_timeout", "文件夹选择器等待超时") from exc
+    except OSError as exc:
+        raise ApiError(501, "picker_unavailable", f"无法打开系统文件夹选择器：{exc}") from exc
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise ApiError(500, "picker_failed", detail or "打开文件夹选择器失败")
+    selected = (proc.stdout or "").strip()
+    if not selected:
+        return ""
+    # osascript returns a trailing slash for folders; normalize it so the path
+    # can be compared with normal Python paths and used as a repo argument.
+    return str(Path(selected))
 
 
 def pick_folder(initial: str | None = None) -> str:
@@ -15,6 +68,17 @@ def pick_folder(initial: str | None = None) -> str:
     The server is local-only (127.0.0.1), so the dialog belongs to the same
     machine as the person using the page.  An empty string means cancelled.
     """
+    if sys.platform == "darwin":
+        # Tk is not part of the Python runtime bundled with the macOS app.  The
+        # native `choose folder` dialog needs no extra dependency and looks
+        # like a normal macOS panel, so prefer it on macOS.
+        if not _LOCK.acquire(timeout=2):
+            raise ApiError(409, "picker_busy", "文件夹选择器已经打开")
+        try:
+            return _pick_macos(initial)
+        finally:
+            _LOCK.release()
+
     try:
         import tkinter as tk
         from tkinter import filedialog

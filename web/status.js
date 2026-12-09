@@ -67,7 +67,7 @@
           <div class="status-commit">
             <div class="commit-avatar">我</div>
             <div class="commit-box">
-              <textarea id="status-message" placeholder="提交说明（Ctrl+Enter 提交）"></textarea>
+              <textarea id="status-message" placeholder="提交说明（${/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"}+Enter 提交）"></textarea>
               <div class="commit-tools">
                 <button id="status-gen" class="link-btn" title="让 Agent 根据已暂存改动生成一段简短、可编辑的提交说明">生成提交日志</button>
                 <span id="status-commit-hint" class="hint"></span>

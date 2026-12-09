@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import folder_picker
 import git_ops
+import server as web_server
 from helpers import LiveServer, git, make_repo
 
 PNG_A = b"\x89PNG\r\n\x1a\n" + b"A" * 32
@@ -31,7 +32,20 @@ class ServerTests(unittest.TestCase):
     def test_health(self):
         status, data = self.srv.request("/api/health")
         self.assertEqual(status, 200)
-        self.assertEqual(data, {"ok": True, "app": "git-web"})
+        self.assertTrue(data.get("ok"))
+        self.assertEqual(data.get("app"), "git-web")
+        self.assertTrue(data.get("version"))
+
+    def test_server_bind_does_not_reverse_dns(self):
+        # HTTPServer's default server_bind() calls socket.getfqdn(), which can
+        # hang for a long time on macOS with VPN / mDNS.  Binding must not do it.
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("reverse DNS")):
+            srv = web_server.Server(("127.0.0.1", 0), web_server.Handler)
+            try:
+                self.assertEqual(srv.server_name, "127.0.0.1")
+                self.assertGreater(srv.server_port, 0)
+            finally:
+                srv.server_close()
 
     def test_repo(self):
         status, data = self.srv.request(f"/api/repo?repo={self.q(self.repo)}")

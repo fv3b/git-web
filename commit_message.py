@@ -205,6 +205,17 @@ def _opencode_exe() -> str | None:
             if candidate.exists():
                 return str(candidate)
         return exe
+    # A GUI app launched from Finder gets a minimal PATH, so `which` may miss
+    # a Homebrew / bun / local install even though the terminal can find it.
+    for candidate in (
+        Path("/opt/homebrew/bin/opencode"),
+        Path("/usr/local/bin/opencode"),
+        Path.home() / ".local" / "bin" / "opencode",
+        Path.home() / ".bun" / "bin" / "opencode",
+        Path.home() / ".opencode" / "bin" / "opencode",
+    ):
+        if candidate.is_file():
+            return str(candidate)
     for base in (Path(os.environ.get("APPDATA", "")), Path("C:/ProgramData")):
         candidate = base / "npm" / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
         if candidate.exists():

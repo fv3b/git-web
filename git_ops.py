@@ -2958,6 +2958,15 @@ def discard_paths(repo: Path, paths: list[str], merge_moves: bool = False) -> di
     return {"paths": done}
 
 
+def _open_in_file_manager(target: Path) -> None:
+    if os.name == "nt":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
+
+
 def open_folder(repo: Path, rel: str | None = None) -> dict:
     target = repo
     if rel:
@@ -2967,10 +2976,5 @@ def open_folder(repo: Path, rel: str | None = None) -> dict:
             target = repo
     target = target.resolve()
     target.relative_to(repo.resolve())
-    if os.name == "nt":
-        os.startfile(str(target))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(target)])
-    else:
-        subprocess.Popen(["xdg-open", str(target)])
+    _open_in_file_manager(target)
     return {"path": str(target)}

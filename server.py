@@ -8,7 +8,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socketserver
 import sys
+import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,6 +27,16 @@ from paths import ApiError, resolve_repo, run_git_text  # noqa: E402
 
 WEB_ROOT = HERE / "web"
 APP_NAME = "git-web"
+
+
+def _read_version() -> str:
+    try:
+        return (HERE / "VERSION").read_text(encoding="utf-8").strip() or "1.0.0"
+    except OSError:
+        return "1.0.0"
+
+
+APP_VERSION = _read_version()
 
 
 def _json_bytes(obj) -> bytes:
@@ -72,7 +85,7 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict:
 
 def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, dict]:
     if path == "/api/health":
-        return 200, {"ok": True, "app": APP_NAME}
+        return 200, {"ok": True, "app": APP_NAME, "version": APP_VERSION}
     if path == "/api/repo" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.repo_info(repo, _flag(data, query, "merge_moves"))}
@@ -429,23 +442,68 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def server_bind(self):
+        # HTTPServer.server_bind() calls socket.getfqdn(), which does a reverse
+        # DNS lookup.  On some macOS networks (VPN / mDNS / offline) that call
+        # can block for tens of seconds and make the whole app look frozen.
+        # Binding only needs the socket; the host name is irrelevant here.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="git-web local Git workbench")
     parser.add_argument("--port", type=int, default=int(os.environ.get("GIT_WEB_PORT", "8777")))
+    parser.add_argument(
+        "--port-file",
+        default=None,
+        help="write the actual listening port here once the server is ready",
+    )
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="exit when this parent process disappears (desktop app helper)",
+    )
     args = parser.parse_args()
     try:
         httpd = Server(("127.0.0.1", args.port), Handler)
     except OSError as exc:
         print(f"git-web: 端口 {args.port} 无法监听：{exc}", file=sys.stderr)
         return 1
-    print(f"git-web: http://127.0.0.1:{args.port}/", flush=True)
+
+    actual_port = httpd.server_address[1]
+    port_file = Path(args.port_file).expanduser() if args.port_file else None
+    if port_file:
+        try:
+            port_file.parent.mkdir(parents=True, exist_ok=True)
+            port_file.write_text(str(actual_port), encoding="utf-8")
+        except OSError as exc:
+            print(f"git-web: 无法写入端口文件 {port_file}：{exc}", file=sys.stderr)
+
+    if args.parent_pid:
+        def watch_parent() -> None:
+            while True:
+                if os.getppid() != args.parent_pid:
+                    os._exit(0)
+                time.sleep(2)
+
+        threading.Thread(target=watch_parent, daemon=True).start()
+
+    print(f"git-web: http://127.0.0.1:{actual_port}/", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+        if port_file:
+            try:
+                port_file.unlink()
+            except OSError:
+                pass
     return 0
 
 

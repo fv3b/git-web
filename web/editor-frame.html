@@ -41,5 +41,11 @@
 <script src="/web/editor-core.js"></script>
 <script src="/web/ctx.js"></script>
 <script src="/web/editor-frame.js"></script>
+<script>
+  if (/Mac/.test(navigator.platform)) {
+    const shortcuts = document.getElementById("sb-shortcuts");
+    if (shortcuts) shortcuts.textContent = "⌘S 保存 · ⌘Z 撤销 · ⌘⇧Z 重做";
+  }
+</script>
 </body>
 </html>

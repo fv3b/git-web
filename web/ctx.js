@@ -12,7 +12,7 @@
     s.textContent = `
       .git-ctx { position: fixed; z-index: 500; min-width: 190px; max-width: 360px; max-height: calc(100vh - 8px); overflow: auto; background: var(--card, #fff);
         border: 1px solid var(--line, #d4d4d4); box-shadow: 0 6px 22px rgba(0,0,0,.18); padding: 3px; border-radius: 5px;
-        font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; color: var(--ink, #333); }
+        font: 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; color: var(--ink, #333); }
       .git-ctx button { display: block; width: 100%; text-align: left; border: 0; background: transparent;
         padding: 5px 10px; color: var(--ink, #333); border-radius: 3px; font: inherit; cursor: pointer; }
       .git-ctx button:hover { background: var(--hover, #e8f1fb); color: var(--accent, #2f6fb3); }
