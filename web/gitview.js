@@ -51,7 +51,7 @@
             <div id="side-branches" class="refs-list"></div>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title tag-side-title" id="tag-mode-toggle" role="button" tabindex="0" title="点击切换：显示本地和远程标签 / 只显示本地标签"><span>标签</span><span class="side-mode" id="tag-mode-label">全部</span></div>
+            <div class="git-side-title tag-side-title" id="tag-mode-toggle" role="button" tabindex="0" title="点击或右键设置标签显示范围"><span>标签</span></div>
             <div id="side-tags" class="refs-list"></div>
           </div>
           <div class="git-side-section">
@@ -115,28 +115,8 @@
       setCount($("side-stash-count"), state.stashes.length);
     }
 
-    function tagBadges(item) {
-      if (state.tagMode === "local") return "";
-      const out = [];
-      const remotes = item.tagRemotes || {};
-      for (const remote of Object.keys(remotes).sort()) {
-        const entry = remotes[remote] || {};
-        const diverged = !item.remoteOnly && item.object_sha
-          && entry.sha && entry.sha !== item.object_sha;
-        const tip = diverged
-          ? `${remote}/${item.name}：远程与本地指向不同对象`
-          : `${remote}/${item.name}：远程也有这个标签`;
-        out.push(`<span class="ref-badge tag-remote${diverged ? " diverged" : ""}" title="${esc(tip)}">${esc(remote)}${diverged ? "≠" : ""}</span>`);
-      }
-      if (!item.remoteOnly && state.remoteTagsLoaded && !Object.keys(remotes).length
-          && (currentInfo().remotes || []).length) {
-        out.push(`<span class="ref-badge tag-local-only" title="远程没有这个标签">未推送</span>`);
-      }
-      return out.join("");
-    }
-
     function refBadges(kind, item, isCurrent) {
-      if (kind === "tag") return tagBadges(item);
+      if (kind === "tag") return "";
       if (!window.GitBadges) return "";
       return GitBadges.html({
         dirty: isCurrent ? (state.dirty || (state.refs && state.refs.dirty_count) || 0) : 0,
@@ -165,17 +145,23 @@
       const isCurrent = isBranch && state.refs && state.refs.current === item.name;
       const currentItem = state.refs && (state.refs.local || []).find((b) => b.name === state.refs.current);
       const tracked = kind === "remote" && currentItem && currentItem.upstream === item.name;
-      const activeKey = kind + ":" + item.name;
+      const refName = item.isRemote ? `${item.remote}/${item.name}` : item.name;
+      const activeKey = kind === "tag" && item.isRemote
+        ? `rtag:${item.remote}/${item.name}`
+        : `${kind}:${refName}`;
       const active = state.activeRef === activeKey;
       btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "")
-        + (tracked ? " tracked" : "") + (item.remoteOnly ? " remote-tag" : "");
-      btn.title = tracked ? `${item.name}（当前分支的上游）` : item.name;
+        + (tracked ? " tracked" : "") + (item.isRemote ? " remote-tag" : "");
+      btn.title = tracked ? `${item.name}（当前分支的上游）` : refName;
       const noteIcon = kind === "tag" && item.annotated
         ? `<span class="tag-note-icon" title="附注标签，右键查看说明">✎</span>`
         : "";
-      btn.innerHTML = `<span class="ref-main"><span class="ref-name">${esc(item.name)}</span>${noteIcon}</span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
+      const remotePrefix = kind === "tag" && item.isRemote
+        ? `<span class="tag-remote-prefix">${esc(item.remote)}/</span>`
+        : "";
+      btn.innerHTML = `<span class="ref-main">${remotePrefix}<span class="ref-name">${esc(item.name)}</span>${noteIcon}</span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
       btn.onclick = () => {
-        if (kind === "tag" && item.remoteOnly) selectRemoteTag(item);
+        if (kind === "tag" && item.isRemote) selectRemoteTag(item);
         else selectRef(kind, item);
       };
       btn.oncontextmenu = (e) => {
@@ -197,16 +183,14 @@
           const parts = splitRemoteRef(item.name);
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           items.push({ label: `抓取 ${parts.remote}`, run: () => fetchRemote(parts.remote) });
-        } else if (kind === "tag" && item.remoteOnly) {
+        } else if (kind === "tag" && item.isRemote) {
           items.push({ label: "定位到该提交", run: () => selectRemoteTag(item) });
-          items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
-          for (const remote of Object.keys(item.tagRemotes || {}).sort()) {
-            items.push({ label: `抓取 ${remote} 的此标签`, run: () => fetchTag(remote, item.name) });
-          }
+          items.push(null, { label: "复制远程标签名", run: () => GitCtx.copy(`${item.remote}/${item.name}`) });
+          items.push({ label: `抓取 ${item.remote} 的此标签`, run: () => fetchTag(item.remote, item.name) });
           items.push(null, {
             label: "删除远程标签…",
             danger: true,
-            run: () => deleteTagDialog(item.name, false, Object.keys(item.tagRemotes || {})),
+            run: () => deleteTagDialog(item.name, false, [item.remote]),
           });
           GitCtx.menu(e, items);
           return;
@@ -282,14 +266,6 @@
     function renderSidebar() {
       renderNavCounts();
       const tagLocalOnly = state.tagMode === "local";
-      const tagLabel = $("tag-mode-label");
-      if (tagLabel) tagLabel.textContent = tagLocalOnly ? "本地" : "全部";
-      const tagToggle = $("tag-mode-toggle");
-      if (tagToggle) {
-        tagToggle.title = tagLocalOnly
-          ? "当前只显示本地标签；点击显示远程标签和状态"
-          : "当前显示本地和远程标签；点击只显示本地标签";
-      }
       const refs = state.refs || { local: [], tags: [], remote: [], current: "" };
       const branches = $("side-branches");
       const tags = $("side-tags");
@@ -299,41 +275,31 @@
       remotes.replaceChildren();
       if (!refs.local.length) branches.innerHTML = `<div class="hint pad-sm">没有分支</div>`;
       for (const b of refs.local) branches.appendChild(refRow("branch", b));
-      const remoteInfo = tagLocalOnly ? {} : (state.remoteTags || {});
-      for (const t of refs.tags) {
-        t.tagRemotes = {};
-        for (const [remote, data] of Object.entries(remoteInfo)) {
-          const entry = data && data.tags && data.tags[t.name];
-          if (entry) t.tagRemotes[remote] = entry;
-        }
-      }
-      const localNames = new Set((refs.tags || []).map((t) => t.name));
-      const remoteOnly = new Map();
-      for (const [remote, data] of Object.entries(remoteInfo)) {
-        for (const [name, entry] of Object.entries((data && data.tags) || {})) {
-          if (localNames.has(name)) continue;
-          let item = remoteOnly.get(name);
-          if (!item) {
-            item = {
-              name, sha: entry.commit || entry.sha || "", remoteOnly: true,
-              annotated: false, message: "", tagRemotes: {},
-            };
-            remoteOnly.set(name, item);
+      const remoteRows = [];
+      if (!tagLocalOnly) {
+        for (const [remote, data] of Object.entries(state.remoteTags || {})) {
+          for (const [tagName, entry] of Object.entries((data && data.tags) || {})) {
+            remoteRows.push({
+              name: tagName, remote, isRemote: true,
+              sha: entry.commit || entry.sha || "",
+              annotated: false, message: "",
+            });
           }
-          item.tagRemotes[remote] = entry;
-          if (!item.sha) item.sha = entry.commit || entry.sha || "";
         }
+        remoteRows.sort((a, b) => a.remote.localeCompare(b.remote)
+          || a.name.localeCompare(b.name));
       }
-      if (!refs.tags.length && !remoteOnly.size) tags.innerHTML = `<div class="hint pad-sm">没有标签</div>`;
-      for (const t of refs.tags) tags.appendChild(refRow("tag", t));
-      if (remoteOnly.size) {
+      const localRows = refs.tags || [];
+      if (!localRows.length && !remoteRows.length) {
+        tags.innerHTML = `<div class="hint pad-sm">${tagLocalOnly ? "没有本地标签" : "没有标签"}</div>`;
+      }
+      for (const t of localRows) tags.appendChild(refRow("tag", t));
+      if (remoteRows.length) {
         const title = document.createElement("div");
         title.className = "refs-group-title";
-        title.textContent = "仅远程";
+        title.textContent = "远程标签";
         tags.appendChild(title);
-        for (const item of [...remoteOnly.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-          tags.appendChild(refRow("tag", item));
-        }
+        for (const item of remoteRows) tags.appendChild(refRow("tag", item));
       }
       if (!refs.remote.length) remotes.innerHTML = `<div class="hint pad-sm">没有远程</div>`;
       for (const r of refs.remote) remotes.appendChild(refRow("remote", r));
@@ -486,14 +452,14 @@
     }
 
     function selectRemoteTag(item) {
-      state.activeRef = "tag:" + item.name;
+      state.activeRef = `rtag:${item.remote}/${item.name}`;
       state.path = "";
       setTab("history", { path: "", refresh: false });
       renderSidebar();
       if (item.sha && historyPane && historyPane.__focusRef) {
-        historyPane.__focusRef(item.sha, item.name);
+        historyPane.__focusRef(item.sha, `${item.remote}/${item.name}`);
       } else {
-        window.GitWeb.toast(`远程标签 ${item.name} 指向的提交还没抓到本地`, "err");
+        window.GitWeb.toast(`远程标签 ${item.remote}/${item.name} 指向的提交还没抓到本地`, "err");
       }
     }
 
@@ -825,6 +791,9 @@
       }
       if (state.activeRef === "tag:" + name && (localDeleted || !hasLocal)) {
         state.activeRef = "";
+      }
+      for (const remote of result.remotes || []) {
+        if (state.activeRef === `rtag:${remote}/${name}`) state.activeRef = "";
       }
       await refreshViews();
       if (failures.length) {
@@ -1264,17 +1233,36 @@
     $("git-pull").onclick = pullAction;
     $("git-push").onclick = openPushDialog;
     $("git-stash").onclick = openStashDialog;
-    const toggleTagMode = () => {
-      state.tagMode = state.tagMode === "local" ? "all" : "local";
+    const setTagMode = (mode) => {
+      state.tagMode = mode === "local" ? "local" : "all";
       writeTagMode(state.tagMode);
       renderSidebar();
       if (state.tagMode === "all" && !state.remoteTagsLoaded) loadRemoteTags();
     };
-    $("tag-mode-toggle").onclick = toggleTagMode;
-    $("tag-mode-toggle").onkeydown = (e) => {
+    const openTagModeMenu = (e) => {
+      if (!window.GitCtx) return;
+      GitCtx.menu(e, [
+        {
+          label: `${state.tagMode === "local" ? "✓ " : ""}仅显示本地标签`,
+          run: () => setTagMode("local"),
+        },
+        {
+          label: `${state.tagMode === "all" ? "✓ " : ""}包含远程标签`,
+          run: () => setTagMode("all"),
+        },
+      ]);
+    };
+    const tagTitle = $("tag-mode-toggle");
+    tagTitle.onclick = openTagModeMenu;
+    tagTitle.oncontextmenu = (e) => {
+      e.preventDefault();
+      openTagModeMenu(e);
+    };
+    tagTitle.onkeydown = (e) => {
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
-        toggleTagMode();
+        const r = tagTitle.getBoundingClientRect();
+        openTagModeMenu({ clientX: r.left, clientY: r.bottom });
       }
     };
     $("remote-title").onclick = () => {

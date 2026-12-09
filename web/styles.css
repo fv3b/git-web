@@ -173,16 +173,16 @@ button { cursor: pointer; }
 .git-nav button.on .nav-count { background: rgba(255,255,255,.9); color: var(--selected); }
 .git-side-section { padding: 2px 4px 4px; }
 .git-side-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 6px 3px; font-size: 10.5px; color: var(--faint); }
-.git-side-title-btn { border: 0; background: transparent; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; }
-.git-side-title-btn:hover { color: var(--accent); text-decoration: underline; }
+.git-side-title-btn { border: 0; background: transparent; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.git-side-title-btn:hover { color: var(--accent); }
 .tag-side-title { cursor: pointer; user-select: none; }
-.tag-side-title:hover { color: var(--accent); }
-.side-mode { font-size: 9.5px; line-height: 14px; padding: 0 5px; border: 1px solid var(--line); border-radius: 8px; color: var(--faint); }
+.tag-side-title > span { text-decoration: underline; text-underline-offset: 2px; }
 .git-sidebar .refs-list { padding: 0; }
 .git-sidebar .ref-row { display: flex; align-items: center; gap: 5px; width: 100%; }
-.git-sidebar .ref-main { display: flex; align-items: center; gap: 3px; min-width: 0; flex: 1; }
+.git-sidebar .ref-main { display: flex; align-items: center; gap: 0; min-width: 0; flex: 1; }
 .git-sidebar .ref-main .ref-name { flex: 0 1 auto; min-width: 0; }
-.tag-note-icon { flex: none; color: var(--accent); font-size: 10px; line-height: 1; opacity: .85; }
+.tag-note-icon { flex: none; margin-left: 3px; color: var(--accent); font-size: 10px; line-height: 1; opacity: .85; }
+.tag-remote-prefix { flex: none; color: var(--faint); font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 .git-sidebar .ref-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ref-badges { display: inline-flex; align-items: center; gap: 3px; flex: none; }
 .count-badge { display: inline-block; padding: 0 5px; border-radius: 8px; font-size: 9.5px; line-height: 15px; white-space: nowrap; border: 1px solid transparent; }
@@ -201,11 +201,6 @@ button { cursor: pointer; }
 .ref-badge.dirty { color: #fff; background: var(--warn); border-color: var(--warn); }
 .ref-badge.ahead { color: var(--ok); border-color: var(--ok); }
 .ref-badge.behind { color: var(--bad); border-color: var(--bad); }
-.ref-badge.tag-remote { color: var(--muted); border-color: var(--line); background: var(--panel-2); }
-.ref-badge.tag-remote.diverged { color: var(--warn); border-color: var(--warn); }
-.ref-badge.tag-local-only { color: var(--faint); border-color: var(--line); background: var(--card); }
-.ref-row.remote-tag { color: var(--muted); }
-.ref-row.remote-tag .ref-name::before { content: "↗ "; color: var(--faint); }
 .ref-row.on .ref-badge { background: rgba(255,255,255,.92); }
 .ref-row.on .ref-badge.dirty { color: var(--warn); border-color: var(--warn); }
 .ref-row.on .ref-badge.ahead { color: var(--ok); border-color: var(--ok); }
