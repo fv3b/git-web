@@ -181,8 +181,12 @@ button { cursor: pointer; }
 .git-sidebar .ref-row { display: flex; align-items: center; gap: 5px; width: 100%; }
 .git-sidebar .ref-main { display: flex; align-items: center; gap: 0; min-width: 0; flex: 1; }
 .git-sidebar .ref-main .ref-name { flex: 0 1 auto; min-width: 0; }
-.tag-note-icon { flex: none; margin-left: 3px; color: var(--accent); font-size: 10px; line-height: 1; opacity: .85; }
 .tag-remote-prefix { flex: none; color: var(--faint); font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
+.tag-tip { position: fixed; z-index: 700; max-width: 380px; max-height: 320px; overflow: auto; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); box-shadow: 0 8px 28px rgba(0,0,0,.18); font-size: 12px; line-height: 1.55; pointer-events: none; }
+.tag-tip-name { margin-bottom: 4px; color: var(--accent); font-weight: 600; word-break: break-all; }
+.tag-tip-msg { white-space: pre-wrap; word-break: break-word; }
+.tag-tip-meta { margin-top: 6px; color: var(--faint); font-size: 10px; }
+html[data-theme="dark"] .tag-tip { box-shadow: 0 8px 28px rgba(0,0,0,.55); }
 .git-sidebar .ref-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ref-badges { display: inline-flex; align-items: center; gap: 3px; flex: none; }
 .count-badge { display: inline-block; padding: 0 5px; border-radius: 8px; font-size: 9.5px; line-height: 15px; white-space: nowrap; border: 1px solid transparent; }
@@ -588,6 +592,13 @@ html[data-theme="dark"] .history-col-menu { box-shadow: 0 6px 22px rgba(0,0,0,.5
 .commit-side-split { grid-column: 2; grid-row: 1 / 4; }
 .commit-hash { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--accent); margin-bottom: 5px; }
 .commit-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; line-height: 1.1; white-space: nowrap; overflow: hidden; }
+.commit-note-tags { display: flex; flex-direction: column; gap: 2px; margin: 2px 0 4px; }
+.commit-note-tag { display: flex; align-items: baseline; gap: 6px; min-width: 0; color: var(--muted); font-size: 11.5px; }
+.commit-note-tag .ref-pill { flex: none; }
+.commit-note-msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.commit-note-tag.open { align-items: flex-start; }
+.commit-note-tag.open .commit-note-msg { white-space: pre-wrap; overflow: visible; color: var(--ink); }
+.commit-note-toggle { flex: none; font-size: 11px; }
 .commit-summary-sep { color: var(--faint); }
 .commit-summary-date, .commit-summary-author { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
 .commit-summary-author { min-width: 0; }

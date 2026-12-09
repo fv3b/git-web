@@ -39,6 +39,61 @@
       panes: {},
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
+    let tagTipEl = null;
+    let tagTipToken = 0;
+
+    function hideTagTip() {
+      tagTipToken++;
+      if (tagTipEl) {
+        tagTipEl.remove();
+        tagTipEl = null;
+      }
+      window.removeEventListener("scroll", hideTagTip, true);
+    }
+
+    function showTagTip(item, row) {
+      hideTagTip();
+      const token = ++tagTipToken;
+      const tip = document.createElement("div");
+      tip.className = "tag-tip";
+      const name = document.createElement("div");
+      name.className = "tag-tip-name";
+      name.textContent = item.name;
+      const message = document.createElement("div");
+      message.className = "tag-tip-msg";
+      message.textContent = item.message || "（无说明）";
+      const meta = document.createElement("div");
+      meta.className = "tag-tip-meta";
+      meta.textContent = "";
+      meta.hidden = true;
+      tip.append(name, message, meta);
+      document.body.appendChild(tip);
+      tagTipEl = tip;
+      const place = () => {
+        if (!tip.isConnected) return;
+        const rect = row.getBoundingClientRect();
+        const size = tip.getBoundingClientRect();
+        let left = rect.right + 10;
+        if (left + size.width > window.innerWidth - 8) {
+          left = Math.max(8, rect.left - size.width - 10);
+        }
+        const top = Math.min(Math.max(8, rect.top), Math.max(8, window.innerHeight - size.height - 8));
+        tip.style.left = `${left}px`;
+        tip.style.top = `${top}px`;
+      };
+      place();
+      get("/api/tag-detail", { repo, name: item.name }).then((detail) => {
+        if (token !== tagTipToken || !tip.isConnected) return;
+        message.textContent = detail.message || "（无说明）";
+        const parts = [];
+        if (detail.tagger) parts.push(detail.tagger);
+        if (detail.date) parts.push(detail.date.replace("T", " ").slice(0, 16));
+        meta.textContent = parts.join(" · ");
+        meta.hidden = !parts.length;
+        place();
+      }).catch(() => {});
+      window.addEventListener("scroll", hideTagTip, true);
+    }
 
     root.innerHTML = `
       <div class="git-view">
@@ -153,20 +208,24 @@
       const active = state.activeRef === activeKey;
       btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "")
         + (tracked ? " tracked" : "") + (item.isRemote ? " remote-tag" : "");
-      btn.title = tracked ? `${item.name}（当前分支的上游）` : refName;
-      const noteIcon = kind === "tag" && item.annotated
-        ? `<span class="tag-note-icon" title="附注标签，右键查看说明">✎</span>`
-        : "";
+      if (kind === "tag" && item.annotated) btn.removeAttribute("title");
+      else btn.title = tracked ? `${item.name}（当前分支的上游）` : refName;
       const remotePrefix = kind === "tag" && item.isRemote
         ? `<span class="tag-remote-prefix">${esc(item.remote)}/</span>`
         : "";
-      btn.innerHTML = `<span class="ref-main">${remotePrefix}<span class="ref-name">${esc(item.name)}</span>${noteIcon}</span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
+      btn.innerHTML = `<span class="ref-main">${remotePrefix}<span class="ref-name">${esc(item.name)}</span></span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
       btn.onclick = () => {
         if (kind === "tag" && item.isRemote) selectRemoteTag(item);
         else selectRef(kind, item);
       };
+      if (kind === "tag" && item.annotated) {
+        btn.addEventListener("mouseenter", () => showTagTip(item, btn));
+        btn.addEventListener("mouseleave", hideTagTip);
+        btn.addEventListener("click", hideTagTip);
+      }
       btn.oncontextmenu = (e) => {
         e.preventDefault();
+        hideTagTip();
         if (!window.GitCtx) return;
         const items = [];
         if (isBranch) {
@@ -271,6 +330,7 @@
     }
 
     function renderSidebar() {
+      hideTagTip();
       renderNavCounts();
       const tagLocalOnly = state.tagMode === "local";
       const tagSync = state.tagMode === "sync";
@@ -1446,6 +1506,7 @@
     root.__setTab = (tab, path) => setTab(tab, { path, silent: true });
     root.__setPath = (path) => { state.path = path || ""; if (historyPane && historyPane.__setPath) historyPane.__setPath(state.path); };
     root.__destroy = () => {
+      hideTagTip();
       window.removeEventListener("git-web:repo-changed", onRepoChanged);
       window.removeEventListener("git-web:tags-changed", onTagsChanged);
       for (const el of Object.values(state.panes)) {
