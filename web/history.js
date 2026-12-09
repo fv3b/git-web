@@ -748,6 +748,30 @@
         window.GitWeb.toast("打开文件夹失败：" + err.message, "err"));
     }
 
+    function commitFileSummary(files) {
+      const list = files || [];
+      let additions = 0;
+      let deletions = 0;
+      const counts = {};
+      for (const f of list) {
+        additions += Number(f.additions) || 0;
+        deletions += Number(f.deletions) || 0;
+        const code = String(f.status || "M").toUpperCase();
+        counts[code] = (counts[code] || 0) + 1;
+      }
+      const order = ["A", "M", "D", "R", "C", "T", "U"];
+      const labels = order
+        .filter((code) => counts[code])
+        .map((code) => `${window.GitBadges ? GitBadges.statusLabel(code) : code} ${counts[code]}`);
+      return {
+        files: list.length,
+        additions,
+        deletions,
+        breakdown: labels.join(" · ") || "—",
+        title: `${list.length} 个文件，新增 ${additions} 行，删除 ${deletions} 行${labels.length ? `；${labels.join(" · ")}` : ""}`,
+      };
+    }
+
     async function select(hash) {
       const token = ++state.selectToken;
       state.hunkToken++;
@@ -768,14 +792,41 @@
         if (token !== state.selectToken || state.selected !== hash) return;
         const body = String(d.body || "").trim();
         const message = [String(d.subject || "").trim(), body].filter(Boolean).join("\n\n");
+        const stat = commitFileSummary(d.files);
+        const parents = d.parents || [];
+        const parentHtml = parents.length
+          ? parents.map((p) => `<button type="button" class="parent-link" data-parent="${esc(p)}" title="切换到父提交 ${esc(p)}">${esc(p.slice(0, 7))}</button>`).join(" ")
+          : "—";
         meta.innerHTML = `
-          <div class="commit-hash">${esc(d.hash)}</div>
-          <div class="commit-line"><b>父提交</b> ${esc((d.parents || []).map((x) => x.slice(0, 7)).join(" ") || "—")}</div>
-          <div class="commit-line"><b>作者</b> ${esc(d.author)} &lt;${esc(d.email)}&gt;</div>
-          <div class="commit-line"><b>日期</b> ${esc(fmtDate(d.date))}</div>
-          <div class="commit-line"><b>标签</b> ${refsHtml(d.refs)}</div>
-          <div class="commit-message">${esc(message)}</div>`;
-        meta.oncontextmenu = (e) => {
+          <div class="commit-summary">
+            <button type="button" class="commit-short" title="复制完整提交号">${esc(d.hash.slice(0, 7))}</button>
+            <span class="commit-size" title="${esc(stat.title)}">${esc(`改动规模 ${stat.files} 文件 · +${stat.additions} −${stat.deletions}`)}</span>
+            <span class="sp"></span>
+            <button type="button" class="link-btn commit-detail-toggle" aria-expanded="false">详情 ▸</button>
+          </div>
+          <div class="commit-message">${esc(message)}</div>
+          <div class="commit-details hidden">
+            <div class="commit-line"><b>提交号</b> <button type="button" class="hash-copy" title="复制完整提交号">${esc(d.hash)}</button></div>
+            <div class="commit-line"><b>父提交</b> ${parentHtml}</div>
+            <div class="commit-line"><b>作者</b> ${esc(d.author)} &lt;${esc(d.email)}&gt;</div>
+            <div class="commit-line"><b>日期</b> ${esc(fmtDate(d.date))}</div>
+            <div class="commit-line"><b>标签</b> ${refsHtml(d.refs)}</div>
+            <div class="commit-line"><b>改动构成</b> ${esc(stat.breakdown)}</div>
+          </div>`;
+        const copyHash = () => window.GitCtx && GitCtx.copy(d.hash);
+        meta.querySelector(".commit-short").onclick = copyHash;
+        meta.querySelector(".hash-copy").onclick = copyHash;
+        for (const parent of meta.querySelectorAll(".parent-link")) {
+          parent.onclick = () => focusRef(parent.getAttribute("data-parent"), parent.textContent);
+        }
+        const details = meta.querySelector(".commit-details");
+        const toggle = meta.querySelector(".commit-detail-toggle");
+        toggle.onclick = () => {
+          const open = details.classList.contains("hidden");
+          details.classList.toggle("hidden", !open);
+          toggle.textContent = open ? "收起 ▴" : "详情 ▸";
+          toggle.setAttribute("aria-expanded", String(open));
+        };        meta.oncontextmenu = (e) => {
           e.preventDefault();
           if (!window.GitCtx) return;
           GitCtx.menu(e, [
