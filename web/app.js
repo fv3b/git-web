@@ -122,6 +122,7 @@
     const box = $("modal-box");
     if (!mask || !box) return null;
     box.replaceChildren();
+    box.scrollTop = 0;
     const h = document.createElement("h3");
     h.textContent = title || "";
     box.appendChild(h);
@@ -140,7 +141,16 @@
     mask.classList.add("show");
     modalLocked = !!locked;
     modalMaskLocked = false;
-    setTimeout(() => { const f = box.querySelector("input,textarea,button"); if (f) f.focus(); }, 30);
+    setTimeout(() => {
+      const f = box.querySelector("input,textarea,button");
+      if (f) {
+        try { f.focus({ preventScroll: true }); } catch (e) { f.focus(); }
+      }
+      // Replacing the modal content keeps its previous scroll position.  Long
+      // help dialogs must start at the top even though the primary button at
+      // the bottom receives focus.
+      box.scrollTop = 0;
+    }, 30);
     return { box, body: bodyEl, actions: row };
   }
   function hideModal(force) {
