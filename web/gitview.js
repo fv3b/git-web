@@ -4,6 +4,21 @@
   const { get, post } = window.GitApi;
   const esc = window.esc;
   const LS_SIDE = "git-web.gitSideW";
+  const LS_TAG_MODE = "git-web.tagMode";
+
+  function readTagMode() {
+    try {
+      return localStorage.getItem(LS_TAG_MODE) === "local" ? "local" : "all";
+    } catch (error) {
+      return "all";
+    }
+  }
+
+  function writeTagMode(mode) {
+    try {
+      localStorage.setItem(LS_TAG_MODE, mode === "local" ? "local" : "all");
+    } catch (error) { /* storage may be unavailable */ }
+  }
 
   function mount(root, repo, info, options) {
     const opts = options || {};
@@ -19,6 +34,7 @@
       remoteTags: {},
       remoteTagsLoaded: false,
       tagToken: 0,
+      tagMode: readTagMode(),
       panes: {},
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
@@ -35,7 +51,7 @@
             <div id="side-branches" class="refs-list"></div>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title" title="标签是本地引用；徽标表示远程是否有同名标签"><span>标签</span></div>
+            <div class="git-side-title tag-side-title" id="tag-mode-toggle" role="button" tabindex="0" title="点击切换：显示本地和远程标签 / 只显示本地标签"><span>标签</span><span class="side-mode" id="tag-mode-label">全部</span></div>
             <div id="side-tags" class="refs-list"></div>
           </div>
           <div class="git-side-section">
@@ -100,10 +116,8 @@
     }
 
     function tagBadges(item) {
+      if (state.tagMode === "local") return "";
       const out = [];
-      if (item.annotated) {
-        out.push(`<span class="ref-badge tag-note" title="${esc(item.message || "附注标签（hover 或右键查看说明）")}">注</span>`);
-      }
       const remotes = item.tagRemotes || {};
       for (const remote of Object.keys(remotes).sort()) {
         const entry = remotes[remote] || {};
@@ -156,10 +170,10 @@
       btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "")
         + (tracked ? " tracked" : "") + (item.remoteOnly ? " remote-tag" : "");
       btn.title = tracked ? `${item.name}（当前分支的上游）` : item.name;
-      if (kind === "tag" && item.annotated && item.message) {
-        btn.title = `${item.name}\n${item.message}`;
-      }
-      btn.innerHTML = `<span class="ref-name">${esc(item.name)}</span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
+      const noteIcon = kind === "tag" && item.annotated
+        ? `<span class="tag-note-icon" title="附注标签，右键查看说明">✎</span>`
+        : "";
+      btn.innerHTML = `<span class="ref-main"><span class="ref-name">${esc(item.name)}</span>${noteIcon}</span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
       btn.onclick = () => {
         if (kind === "tag" && item.remoteOnly) selectRemoteTag(item);
         else selectRef(kind, item);
@@ -192,7 +206,7 @@
           items.push(null, {
             label: "删除远程标签…",
             danger: true,
-            run: () => deleteRemoteTagDialog(item.name, Object.keys(item.tagRemotes || {})),
+            run: () => deleteTagDialog(item.name, false, Object.keys(item.tagRemotes || {})),
           });
           GitCtx.menu(e, items);
           return;
@@ -201,7 +215,7 @@
           items.push({ label: "查看标签说明…", run: () => showTagDetail(item.name) });
           items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
           items.push({ label: "推送到远程…", run: () => pushTag(item.name) });
-          items.push(null, { label: "删除标签…", danger: true, run: () => deleteTag(item.name) });
+          items.push(null, { label: "删除标签…", danger: true, run: () => deleteTagDialog(item.name, true) });
           GitCtx.menu(e, items);
           return;
         } else {
@@ -267,6 +281,15 @@
 
     function renderSidebar() {
       renderNavCounts();
+      const tagLocalOnly = state.tagMode === "local";
+      const tagLabel = $("tag-mode-label");
+      if (tagLabel) tagLabel.textContent = tagLocalOnly ? "本地" : "全部";
+      const tagToggle = $("tag-mode-toggle");
+      if (tagToggle) {
+        tagToggle.title = tagLocalOnly
+          ? "当前只显示本地标签；点击显示远程标签和状态"
+          : "当前显示本地和远程标签；点击只显示本地标签";
+      }
       const refs = state.refs || { local: [], tags: [], remote: [], current: "" };
       const branches = $("side-branches");
       const tags = $("side-tags");
@@ -276,7 +299,7 @@
       remotes.replaceChildren();
       if (!refs.local.length) branches.innerHTML = `<div class="hint pad-sm">没有分支</div>`;
       for (const b of refs.local) branches.appendChild(refRow("branch", b));
-      const remoteInfo = state.remoteTags || {};
+      const remoteInfo = tagLocalOnly ? {} : (state.remoteTags || {});
       for (const t of refs.tags) {
         t.tagRemotes = {};
         for (const [remote, data] of Object.entries(remoteInfo)) {
@@ -643,11 +666,11 @@
       return out;
     }
 
-    function dialogCheck(text, checked, value) {
+    function dialogCheck(text, checked, value, type) {
       const row = document.createElement("label");
       row.className = "dialog-check";
       const input = document.createElement("input");
-      input.type = "checkbox";
+      input.type = type || "checkbox";
       input.checked = !!checked;
       input.value = value;
       const span = document.createElement("span");
@@ -689,31 +712,71 @@
       }
     }
 
-    async function deleteTag(name) {
-      if (!state.remoteTagsLoaded) await loadRemoteTags();
-      const remotes = Object.keys(tagRemoteMap(name)).sort();
+    async function deleteTagDialog(name, local, remoteNames) {
+      if (local && !state.remoteTagsLoaded) await loadRemoteTags();
+      const remotes = (local ? Object.keys(tagRemoteMap(name)) : (remoteNames || []))
+        .filter(Boolean)
+        .sort((a, b) => {
+          if (a === "origin") return -1;
+          if (b === "origin") return 1;
+          return a.localeCompare(b);
+        });
+      const hasLocal = !!local;
+      const hasRemote = remotes.length > 0;
+      if (!hasLocal && !hasRemote) return;
       const body = document.createElement("div");
       body.className = "dialog-fields";
       const head = document.createElement("p");
       head.className = "dialog-text";
-      head.textContent = `删除本地标签 ${name}？`;
+      head.append("删除标签 ");
+      const tagName = document.createElement("span");
+      tagName.className = "dialog-tag-name";
+      tagName.textContent = `「${name}」`;
+      head.appendChild(tagName);
       body.appendChild(head);
-      const note = document.createElement("div");
-      note.className = "dialog-note";
-      note.textContent = "只删除标签引用，不删除提交。远程也有这个标签时，可在下面选择一起删除。";
-      body.appendChild(note);
-      const checks = [];
-      for (const remote of remotes) {
-        const { row, input } = dialogCheck(`同时删除 ${remote} 上的标签`, false, remote);
+
+      const group = "tag-delete-" + Date.now();
+      const defaultMode = hasLocal ? "local" : "remote";
+      const modes = [
+        { value: "local", label: "仅删除本地标签", enabled: hasLocal },
+        { value: "remote", label: "仅删除远程标签", enabled: hasRemote },
+        { value: "both", label: "同时删除本地和远程", enabled: hasLocal && hasRemote },
+      ];
+      const modeInputs = [];
+      for (const mode of modes) {
+        const { row, input } = dialogCheck(
+          mode.label, mode.value === defaultMode, mode.value, "radio",
+        );
+        input.name = group;
+        input.disabled = !mode.enabled;
+        if (!mode.enabled) row.classList.add("disabled");
+        modeInputs.push(input);
         body.appendChild(row);
-        checks.push(input);
       }
-      if (remotes.length) {
-        const warn = document.createElement("div");
-        warn.className = "dialog-note";
-        warn.textContent = "勾选后会执行远程删除，其他协作者也会受影响。";
-        body.appendChild(warn);
+
+      const remoteBox = document.createElement("div");
+      remoteBox.className = "dialog-fields tag-delete-remotes";
+      const remoteChecks = [];
+      for (const remote of remotes) {
+        const { row, input } = dialogCheck(remote, true, remote);
+        remoteBox.appendChild(row);
+        remoteChecks.push(input);
       }
+      body.appendChild(remoteBox);
+      const error = document.createElement("div");
+      error.className = "dialog-note push-error";
+      error.hidden = true;
+      body.appendChild(error);
+
+      const currentMode = () => (modeInputs.find((i) => i.checked) || modeInputs[0]).value;
+      const updateRemoteBox = () => {
+        const mode = currentMode();
+        remoteBox.classList.toggle("hidden", !hasRemote || (mode !== "remote" && mode !== "both"));
+        error.hidden = true;
+      };
+      for (const input of modeInputs) input.onchange = updateRemoteBox;
+      updateRemoteBox();
+
       const result = await window.GitWeb.dialog({
         title: "删除标签",
         body,
@@ -722,95 +785,57 @@
           {
             label: "删除",
             kind: "danger",
-            getValue: () => ({
-              remotes: checks.filter((c) => c.checked).map((c) => c.value),
-            }),
-          },
-        ],
-      });
-      if (!result) return;
-      try {
-        await post("/api/tag-delete", { repo, name });
-      } catch (e) {
-        window.GitWeb.toast("删除失败：" + e.message, "err");
-        return;
-      }
-      const failures = [];
-      for (const remote of result.remotes) {
-        try {
-          await post("/api/remote-tag-delete", { repo, remote, name });
-        } catch (e) {
-          failures.push(`${remote}：${e.message}`);
-        }
-      }
-      if (state.activeRef === "tag:" + name) state.activeRef = "";
-      await refreshViews();
-      if (failures.length) {
-        window.GitWeb.toast(`本地已删除；远程删除失败：${failures.join("；")}`, "err");
-      } else if (result.remotes.length) {
-        window.GitWeb.toast(`已删除本地和远程标签 ${name}`);
-      } else {
-        window.GitWeb.toast("已删除标签 " + name);
-      }
-    }
-
-    async function deleteRemoteTagDialog(name, remotes) {
-      const list = (remotes || []).filter(Boolean).sort();
-      if (!list.length) return;
-      const body = document.createElement("div");
-      body.className = "dialog-fields";
-      const head = document.createElement("p");
-      head.className = "dialog-text";
-      head.textContent = `删除远程标签 ${name}？`;
-      body.appendChild(head);
-      const checks = [];
-      for (const remote of list) {
-        const { row, input } = dialogCheck(`从 ${remote} 删除`, true, remote);
-        body.appendChild(row);
-        checks.push(input);
-      }
-      const error = document.createElement("div");
-      error.className = "dialog-note push-error";
-      error.hidden = true;
-      body.appendChild(error);
-      const note = document.createElement("div");
-      note.className = "dialog-note";
-      note.textContent = "远程标签删除后，其他协作者也会受影响。";
-      body.appendChild(note);
-      const result = await window.GitWeb.dialog({
-        title: "删除远程标签",
-        body,
-        actions: [
-          { label: "取消", value: null },
-          {
-            label: "删除",
-            kind: "danger",
             getValue: () => {
-              const selected = checks.filter((c) => c.checked).map((c) => c.value);
+              const mode = currentMode();
+              if (mode !== "remote" && mode !== "both") {
+                return { mode, remotes: [] };
+              }
+              const selected = remoteChecks.filter((c) => c.checked).map((c) => c.value);
               if (!selected.length) {
                 error.textContent = "至少选择一个远程";
                 error.hidden = false;
                 return undefined;
               }
-              return { remotes: selected };
+              return { mode, remotes: selected };
             },
           },
         ],
       });
       if (!result) return;
-      const failures = [];
-      for (const remote of result.remotes) {
+
+      let localDeleted = false;
+      if (result.mode === "local" || result.mode === "both") {
         try {
-          await post("/api/remote-tag-delete", { repo, remote, name });
+          await post("/api/tag-delete", { repo, name });
+          localDeleted = true;
         } catch (e) {
-          failures.push(`${remote}：${e.message}`);
+          window.GitWeb.toast("删除本地标签失败：" + e.message, "err");
+          return;
         }
+      }
+      const failures = [];
+      if (result.mode === "remote" || result.mode === "both") {
+        for (const remote of result.remotes) {
+          try {
+            await post("/api/remote-tag-delete", { repo, remote, name });
+          } catch (e) {
+            failures.push(`${remote}：${e.message}`);
+          }
+        }
+      }
+      if (state.activeRef === "tag:" + name && (localDeleted || !hasLocal)) {
+        state.activeRef = "";
       }
       await refreshViews();
       if (failures.length) {
-        window.GitWeb.toast(`远程标签删除失败：${failures.join("；")}`, "err");
-      } else {
+        const prefix = localDeleted ? "本地已删除；" : "";
+        window.GitWeb.toast(`${prefix}远程删除失败：${failures.join("；")}`, "err");
+      } else if (result.mode === "remote") {
         window.GitWeb.toast(`已删除远程标签 ${name}`);
+      } else if (result.mode === "both") {
+        window.GitWeb.toast(`已删除本地和远程标签 ${name}`);
+      } else {
+        window.GitWeb.toast(`已删除本地标签 ${name}`);
       }
     }
 
@@ -1239,6 +1264,19 @@
     $("git-pull").onclick = pullAction;
     $("git-push").onclick = openPushDialog;
     $("git-stash").onclick = openStashDialog;
+    const toggleTagMode = () => {
+      state.tagMode = state.tagMode === "local" ? "all" : "local";
+      writeTagMode(state.tagMode);
+      renderSidebar();
+      if (state.tagMode === "all" && !state.remoteTagsLoaded) loadRemoteTags();
+    };
+    $("tag-mode-toggle").onclick = toggleTagMode;
+    $("tag-mode-toggle").onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        toggleTagMode();
+      }
+    };
     $("remote-title").onclick = () => {
       if (window.GitWeb && window.GitWeb.showRemoteUrls) window.GitWeb.showRemoteUrls();
     };
