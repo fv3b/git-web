@@ -1731,7 +1731,23 @@ def reset(repo: Path, commit_hash: str | None, mode: str | None, confirm: bool =
 
 # ---------- history ----------
 
-LOG_FORMAT = "%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1e"
+LOG_FORMAT = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s"
+
+
+def _parse_shortstat(text: str) -> dict:
+    files = 0
+    additions = 0
+    deletions = 0
+    m = re.search(r"(\d+) files? changed", text or "")
+    if m:
+        files = int(m.group(1))
+    m = re.search(r"(\d+) insertions?\(\+\)", text or "")
+    if m:
+        additions = int(m.group(1))
+    m = re.search(r"(\d+) deletions?\(-\)", text or "")
+    if m:
+        deletions = int(m.group(1))
+    return {"files_changed": files, "additions": additions, "deletions": deletions}
 
 
 def _parse_log(raw: str) -> list[dict]:
@@ -1740,10 +1756,12 @@ def _parse_log(raw: str) -> list[dict]:
         rec = rec.strip("\n\r")
         if not rec:
             continue
-        parts = rec.split("\x1f")
+        lines = rec.splitlines()
+        parts = lines[0].split("\x1f")
         if len(parts) < 6:
             continue
         sha, parents, author, email, date, subject = parts[:6]
+        stat = _parse_shortstat("\n".join(lines[1:]))
         out.append({
             "hash": sha,
             "parents": [p for p in parents.split() if p],
@@ -1751,6 +1769,7 @@ def _parse_log(raw: str) -> list[dict]:
             "email": email,
             "date": date,
             "subject": subject,
+            **stat,
         })
     return out
 
@@ -1769,7 +1788,7 @@ def log(repo: Path, skip: int = 0, limit: int = 50, q: str = "", branch: str = "
     skip = max(0, int(skip))
     limit = max(1, min(int(limit), 1000))
     args = [
-        "log", "--date-order", "--parents",
+        "log", "--date-order", "--parents", "--shortstat",
         "--exclude=refs/stash", "--exclude=refs/stash/*",
         f"--format={LOG_FORMAT}",
     ]

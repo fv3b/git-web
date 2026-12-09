@@ -6,7 +6,7 @@
   const LS_DETAIL = "git-web.historyDetailH";
   const LS_META = "git-web.historyMetaH";
   const LS_COLS = "git-web.historyCols";
-  const DEFAULT_COLS = { graph: 0, date: 150, author: 160, hash: 88 };
+  const DEFAULT_COLS = { graph: 0, stat: 110, date: 150, author: 160, hash: 88 };
 
   function loadCols() {
     try {
@@ -18,6 +18,7 @@
       };
       return {
         graph: Math.max(0, Number(saved.graph) || 0),
+        stat: num("stat", DEFAULT_COLS.stat, 80, 220),
         date: num("date", DEFAULT_COLS.date, 90, 300),
         author: num("author", DEFAULT_COLS.author, 60, 300),
         hash: num("hash", DEFAULT_COLS.hash, 60, 160),
@@ -31,6 +32,7 @@
     try {
       localStorage.setItem(LS_COLS, JSON.stringify({
         graph: cols.graph || 0,
+        stat: cols.stat,
         date: cols.date,
         author: cols.author,
         hash: cols.hash,
@@ -67,7 +69,7 @@
           </div>
           <div class="commit-table-wrap" id="commit-scroll">
             <div class="commit-head">
-              <div class="col-graph">图</div><div class="col-desc">说明</div><div class="col-date">日期</div><div class="col-author">作者</div><div class="col-hash">提交</div>
+              <div class="col-graph">图</div><div class="col-desc">说明</div><div class="col-stat">规模</div><div class="col-date">日期</div><div class="col-author">作者</div><div class="col-hash">提交</div>
             </div>
             <div class="commit-body" id="commit-body"></div>
           </div>
@@ -165,6 +167,17 @@
       }
     }
 
+    function statText(c) {
+      if (!c || !c.files_changed) return "—";
+      const lines = `+${c.additions || 0} −${c.deletions || 0}`;
+      return `${c.files_changed} 文件 · ${lines}`;
+    }
+
+    function statTitle(c) {
+      if (!c || !c.files_changed) return "没有改动文件";
+      return `${c.files_changed} 个文件，新增 ${c.additions || 0} 行，删除 ${c.deletions || 0} 行`;
+    }
+
     function uncommittedRow(lane) {
       const step = (window.GitGraph && window.GitGraph.LANE_STEP) || 13;
       const x = 16 + (lane || 0) * step;
@@ -175,6 +188,7 @@
           <path d="M${x} 19 L${x} 28" stroke="var(--faint, #8a8a8a)" stroke-width="1.6" stroke-dasharray="3 2.5" fill="none"/>
         </svg></div>
         <div class="col-desc"><span class="subject">未提交的更改</span><span class="uncommitted-count">${state.dirtyCount} 个文件</span></div>
+        <div class="col-stat" title="未提交改动，行数未统计">${state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>
         <div class="col-date">当前</div>
         <div class="col-author">工作副本</div>
         <div class="col-hash">—</div>
@@ -187,21 +201,24 @@
       const lane = Math.max(32, state.laneW || 32);
       const available = wrap.clientWidth || 0;
       const date = Math.max(90, Math.min(300, Number(state.cols.date) || DEFAULT_COLS.date));
+      const stat = Math.max(80, Math.min(220, Number(state.cols.stat) || DEFAULT_COLS.stat));
       const author = Math.max(60, Math.min(300, Number(state.cols.author) || DEFAULT_COLS.author));
       const hash = Math.max(60, Math.min(160, Number(state.cols.hash) || DEFAULT_COLS.hash));
       const graph = Math.max(40, Number(state.cols.graph) || lane);
-      const desc = Math.max(220, available - graph - date - author - hash);
+      const desc = Math.max(220, available - graph - stat - date - author - hash);
       wrap.style.setProperty("--graph-width", `${graph}px`);
       wrap.style.setProperty("--history-desc-w", `${desc}px`);
+      wrap.style.setProperty("--history-stat-w", `${stat}px`);
       wrap.style.setProperty("--history-date-w", `${date}px`);
       wrap.style.setProperty("--history-author-w", `${author}px`);
       wrap.style.setProperty("--history-hash-w", `${hash}px`);
       const head = root.querySelector(".commit-head");
-      if (head) head.style.width = `${graph + desc + date + author + hash}px`;
+      if (head) head.style.width = `${graph + desc + stat + date + author + hash}px`;
+      state.cols.stat = stat;
       state.cols.date = date;
       state.cols.author = author;
       state.cols.hash = hash;
-      state.currentCols = { graph, desc, date, author, hash, lane, available };
+      state.currentCols = { graph, desc, stat, date, author, hash, lane, available };
     }
 
     function resizeBoundary(kind, delta, start) {
@@ -211,8 +228,12 @@
         const graph = step(start.graph + delta, 40, start.graph + start.desc - 220);
         state.cols.graph = graph;
       } else if (kind === "desc") {
-        const desc = step(start.desc + delta, 220, start.desc + start.date - 90);
-        state.cols.date = start.date - (desc - start.desc);
+        const desc = step(start.desc + delta, 220, start.desc + start.stat - 80);
+        state.cols.stat = start.stat - (desc - start.desc);
+      } else if (kind === "stat") {
+        const stat = step(start.stat + delta, 80, start.stat + start.date - 90);
+        state.cols.stat = stat;
+        state.cols.date = start.date - (stat - start.stat);
       } else if (kind === "date") {
         const date = step(start.date + delta, 90, start.date + start.author - 60);
         state.cols.date = date;
@@ -231,6 +252,7 @@
       const definitions = [
         { kind: "graph", label: "图" },
         { kind: "desc", label: "说明" },
+        { kind: "stat", label: "规模" },
         { kind: "date", label: "日期" },
         { kind: "author", label: "作者" },
       ];
@@ -294,6 +316,7 @@
         rows.push(`<div class="commit-row${sel}" data-hash="${esc(c.hash)}">
           <div class="col-graph"></div>
           <div class="col-desc">${refsHtml(c.refs)}<span class="subject">${esc(c.subject)}</span></div>
+          <div class="col-stat" title="${esc(statTitle(c))}">${esc(statText(c))}</div>
           <div class="col-date">${esc(fmtDate(c.date))}</div>
           <div class="col-author" title="${esc(c.email)}">${esc(c.author)}</div>
           <div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>
