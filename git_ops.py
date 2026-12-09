@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -81,6 +82,122 @@ def _parse_status(repo: Path) -> list[dict]:
     return out
 
 
+def _rel_path(value: str | None) -> str:
+    return str(value or "").replace("\\", "/").strip().strip("/")
+
+
+def _git_dir(repo: Path) -> Path:
+    try:
+        return Path(run_git_text(repo, ["rev-parse", "--absolute-git-dir"]).strip())
+    except ApiError:
+        return repo / ".git"
+
+
+def _load_move_pairs(repo: Path) -> list[dict]:
+    path = _git_dir(repo) / MOVE_REGISTRY
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        old = _rel_path(item.get("old"))
+        new = _rel_path(item.get("new"))
+        if not old or not new or old == new:
+            continue
+        key = (old, new)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"old": old, "new": new})
+        if len(out) >= MAX_MOVE_PAIRS:
+            break
+    return out
+
+
+def _save_move_pairs(repo: Path, pairs: list[dict]) -> None:
+    path = _git_dir(repo) / MOVE_REGISTRY
+    if not pairs:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return
+    payload = json.dumps(pairs[:MAX_MOVE_PAIRS], ensure_ascii=False, indent=0).encode("utf-8")
+    _atomic_write(path, payload)
+
+
+def _active_move_pairs(repo: Path, entries: list[dict] | None = None) -> list[dict]:
+    """Pairs still visible as an unstaged old deletion + untracked new path."""
+    entries = _parse_status(repo) if entries is None else entries
+    by_path = {e["path"]: e["xy"] for e in entries}
+    renamed = {(e["old_path"], e["path"]) for e in entries if e["old_path"]}
+    pairs = _load_move_pairs(repo)
+    active = [
+        p for p in pairs
+        if (p["old"], p["new"]) in renamed
+        or (
+            p["old"] in by_path and p["new"] in by_path
+            and "D" in by_path[p["old"]]
+            and (by_path[p["new"]] == "??" or by_path[p["new"]].startswith("A"))
+        )
+    ]
+    if active != pairs:
+        _save_move_pairs(repo, active)
+    return active
+
+
+def _tracked_path(repo: Path, rel: str) -> bool:
+    try:
+        run_git_text(repo, ["ls-files", "--error-unmatch", "--", rel])
+        return True
+    except ApiError:
+        return False
+
+
+def _record_move(repo: Path, old: str, new: str, is_dir: bool = False) -> None:
+    old = _rel_path(old)
+    new = _rel_path(new)
+    if not old or not new or old == new:
+        return
+    pairs = _load_move_pairs(repo)
+    if is_dir:
+        for pair in pairs:
+            if pair["new"].startswith(old + "/"):
+                pair["new"] = new + pair["new"][len(old):]
+        try:
+            raw = run_git_text(repo, ["ls-files", "-z", "--", old.rstrip("/") + "/"])
+            for rel in raw.split("\0"):
+                if not rel:
+                    continue
+                pairs.append({"old": rel, "new": new + rel[len(old):]})
+        except ApiError:
+            pass
+    elif _tracked_path(repo, old):
+        # Moving a tracked path (committed or staged) starts a new pair and
+        # replaces any stale chain that used to end at this path.
+        pairs = [p for p in pairs if p["new"] != old]
+        pairs.append({"old": old, "new": new})
+    else:
+        for pair in pairs:
+            if pair["new"] == old:
+                pair["new"] = new
+    out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for pair in pairs:
+        key = (pair["old"], pair["new"])
+        if pair["old"] == pair["new"] or key in seen:
+            continue
+        seen.add(key)
+        out.append(pair)
+    _save_move_pairs(repo, out[:MAX_MOVE_PAIRS])
+
+
 def _status_code(xy: str) -> str:
     if xy == "??":
         return "U"
@@ -90,13 +207,35 @@ def _status_code(xy: str) -> str:
     return ""
 
 
-def status(repo: Path) -> dict:
+def _move_merge_map(entries: list[dict], pairs: list[dict]) -> tuple[dict[str, str], set[str]]:
+    by_path = {e["path"]: e["xy"] for e in entries}
+    merged: dict[str, str] = {}
+    hidden: set[str] = set()
+    for pair in pairs:
+        old, new = pair["old"], pair["new"]
+        if by_path.get(old) == " D" and by_path.get(new) == "??":
+            merged[new] = old
+            hidden.add(old)
+    return merged, hidden
+
+
+def status(repo: Path, merge_moves: bool = False) -> dict:
     entries = _parse_status(repo)
+    pairs = _active_move_pairs(repo, entries)
+    merged, hidden = _move_merge_map(entries, pairs) if merge_moves else ({}, set())
     staged: list[dict] = []
     unstaged: list[dict] = []
     conflicts: list[str] = []
     for e in entries:
         xy = e["xy"]
+        if e["path"] in hidden:
+            continue
+        if e["path"] in merged:
+            unstaged.append({
+                "path": e["path"], "status": "R",
+                "old_path": merged[e["path"]], "merged": True,
+            })
+            continue
         if xy in ("DD", "AU", "UD", "UA", "DU", "AA", "UU"):
             conflicts.append(e["path"])
             continue
@@ -177,8 +316,8 @@ def init_repo(raw_path: str | None) -> dict:
     return {"path": str(p), "initialized": True, "branch": "main"}
 
 
-def repo_info(repo: Path) -> dict:
-    st = status(repo)
+def repo_info(repo: Path, merge_moves: bool = False) -> dict:
+    st = status(repo, merge_moves)
     try:
         head = run_git_text(repo, ["rev-parse", "HEAD"]).strip()
     except ApiError:
@@ -234,6 +373,8 @@ def _ignored_paths(repo: Path) -> set[str]:
 
 MAX_TREE_IGNORED = 2000
 MAX_TREE_DIRS = 500
+MAX_MOVE_PAIRS = 1000
+MOVE_REGISTRY = "git-web-moves.json"
 
 
 class TreeResult(list):
@@ -295,15 +436,22 @@ def _untracked_dirs(repo: Path, include_hidden: bool = False) -> list[str]:
     return out
 
 
-def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False) -> list[dict]:
+def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False,
+         merge_moves: bool = False) -> list[dict]:
     try:
         raw = run_git_text(repo, ["ls-files", "-z"])
         tracked = [p for p in raw.split("\0") if p]
     except ApiError:
         tracked = []
-    st = {e["path"]: e["xy"] for e in _parse_status(repo)}
+    entries = _parse_status(repo)
+    st = {e["path"]: e["xy"] for e in entries}
+    rename_old = {e["path"]: e["old_path"] for e in entries if e["old_path"]}
+    merged: dict[str, str] = {}
+    hidden: set[str] = set()
+    if merge_moves:
+        merged, hidden = _move_merge_map(entries, _active_move_pairs(repo, entries))
     ignored = _ignored_paths(repo) if include_ignored else set()
-    paths = set(tracked) | set(st.keys()) | ignored
+    paths = (set(tracked) | set(st.keys()) | ignored) - hidden
     out: list[dict] = []
     ignored_shown = 0
     ignored_truncated = False
@@ -333,16 +481,21 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
             kind = "lfs"
         large_text = bool(not binary and size > MAX_TEXT_BYTES and kind in (None, "svg"))
         xy = st.get(rel)
-        out.append({
+        old_path = merged.get(rel) or rename_old.get(rel)
+        status = "R" if old_path and (rel in merged or _status_code(xy) == "R") else ("I" if is_ignored else (_status_code(xy) if xy else ""))
+        row = {
             "path": rel,
             "type": "file",
-            "status": "I" if is_ignored else (_status_code(xy) if xy else ""),
+            "status": status,
             "ignored": is_ignored,
             "binary": binary,
             "kind": kind,
             "large_text": large_text,
             "size": size,
-        })
+        }
+        if old_path:
+            row["old_path"] = old_path
+        out.append(row)
     return TreeResult(out, ignored_truncated, _untracked_dirs(repo, include_hidden))
 
 
@@ -716,7 +869,8 @@ def _commit_old_parent(repo: Path, commit_hash: str, rel: str) -> str | None:
 
 
 def _blob_ref(repo: Path, rel: str, side: str, *,
-              mode: str | None, commit_hash: str | None) -> tuple[str, str | None]:
+              mode: str | None, commit_hash: str | None,
+              old_rel: str | None = None) -> tuple[str, str | None]:
     if side not in ("old", "new"):
         raise ApiError(400, "bad_side", "side 只能是 old 或 new")
     if bool(mode) == bool(commit_hash):
@@ -724,11 +878,12 @@ def _blob_ref(repo: Path, rel: str, side: str, *,
     if mode:
         if mode not in ("unstaged", "staged", "all"):
             raise ApiError(400, "bad_mode", "mode 只能是 unstaged/staged/all")
+        old = _rel_path(old_rel) or rel
         if mode == "all":
-            return ("worktree", None) if side == "new" else ("git", f"HEAD:{rel}")
+            return ("worktree", None) if side == "new" else ("git", f"HEAD:{old}")
         if mode == "unstaged":
-            return ("worktree", None) if side == "new" else ("git", f":{rel}")
-        return ("git", f"HEAD:{rel}" if side == "old" else f":{rel}")
+            return ("worktree", None) if side == "new" else ("git", f":{old}")
+        return ("git", f"HEAD:{old}" if side == "old" else f":{rel}")
     parents = _commit_parents(repo, commit_hash or "")
     if side == "new":
         return ("git", f"{commit_hash}:{rel}")
@@ -739,12 +894,15 @@ def _blob_ref(repo: Path, rel: str, side: str, *,
 
 
 def read_blob(repo: Path, rel: str | None, side: str, *,
-              mode: str | None = None, commit_hash: str | None = None) -> tuple[bytes, str]:
+              mode: str | None = None, commit_hash: str | None = None,
+              old_rel: str | None = None) -> tuple[bytes, str]:
     if not rel or not str(rel).strip():
         raise ApiError(400, "path_required", "缺少文件路径")
     rel = str(rel).strip()
     resolve_file(repo, rel, must_exist=False)
-    source, spec = _blob_ref(repo, rel, side, mode=mode, commit_hash=commit_hash)
+    source, spec = _blob_ref(
+        repo, rel, side, mode=mode, commit_hash=commit_hash, old_rel=old_rel,
+    )
     if source == "worktree":
         path = resolve_file(repo, rel, must_exist=True)
         size = _work_size(path)
@@ -788,35 +946,60 @@ def baselines(repo: Path, rels: list[str]) -> dict:
     return out
 
 
-def stage_paths(repo: Path, paths: list[str], mode: str) -> dict:
+def stage_paths(repo: Path, paths: list[str], mode: str, merge_moves: bool = False) -> dict:
     if not paths:
         raise ApiError(400, "no_paths", "没有要操作的文件")
     for rel in paths:
         resolve_file(repo, rel, must_exist=False)
+    entries = _parse_status(repo)
+    pairs = _active_move_pairs(repo, entries) if merge_moves else []
     if mode == "stage":
+        # A merged move is one row but two index operations. Stage both paths.
+        targets: list[str] = []
+        for rel in paths:
+            if rel not in targets:
+                targets.append(rel)
+            if merge_moves:
+                for pair in pairs:
+                    if pair["old"] == rel and pair["new"] not in targets:
+                        targets.append(pair["new"])
+                    elif pair["new"] == rel and pair["old"] not in targets:
+                        targets.append(pair["old"])
         # Whole-file staging has the same EOL problem as line staging: adding
         # an LF worktree into a CRLF HEAD makes every line look changed.
-        for rel in paths:
+        for rel in targets:
             path = resolve_file(repo, rel, must_exist=False)
             if path.exists() and path.is_file():
                 _align_work_eol(repo, rel, _canonical_eol(repo, rel))
-        run_git_text(repo, ["add", "--", *paths])
+        run_git_text(repo, ["add", "--", *targets])
+        paths = targets
     elif mode == "unstage":
         # A staged rename is one row in the UI, but the index holds a deletion
-        # plus an addition. Reset both paths so one click unstages the whole move.
+        # plus an addition. In merge mode reset both paths; otherwise keep the
+        # raw two-step SourceTree-style behaviour.
         old_paths = {
             e["path"]: e["old_path"]
-            for e in _parse_status(repo)
-            if e["old_path"]
+            for e in entries
+            if e["old_path"] and e["xy"][:1] in ("R", "C")
         }
         targets: list[str] = []
         for rel in paths:
             if rel not in targets:
                 targets.append(rel)
-            old = old_paths.get(rel)
-            if old and old not in targets:
-                targets.append(old)
+            if merge_moves:
+                old = old_paths.get(rel)
+                if old and old not in targets:
+                    targets.append(old)
+                for pair in pairs:
+                    if pair["old"] == rel and pair["new"] not in targets:
+                        targets.append(pair["new"])
+                    elif pair["new"] == rel and pair["old"] not in targets:
+                        targets.append(pair["old"])
         run_git_text(repo, ["reset", "-q", "--", *targets])
+        if merge_moves:
+            for new, old in old_paths.items():
+                if new in targets:
+                    _record_move(repo, old, new)
         paths = targets
     else:
         raise ApiError(400, "bad_mode", "mode 只能是 stage 或 unstage")
@@ -871,10 +1054,12 @@ def rename_file(repo: Path, old: str, new: str) -> dict:
     if src.is_dir() and (dst == src or src in dst.parents):
         raise ApiError(400, "bad_target", "不能把目录移动到自身或子目录里")
     dst.parent.mkdir(parents=True, exist_ok=True)
+    is_dir = src.is_dir()
     try:
         shutil.move(str(src), str(dst))
     except OSError as exc:
         raise ApiError(400, "move_failed", f"移动失败：{exc}") from exc
+    _record_move(repo, old, new, is_dir)
     return {"old": old, "new": new}
 
 
@@ -1226,9 +1411,9 @@ def refs(repo: Path) -> dict:
     return {"local": local, "remote": remote, "tags": tags, "current": current}
 
 
-def branches(repo: Path) -> dict:
+def branches(repo: Path, merge_moves: bool = False) -> dict:
     data = refs(repo)
-    st = status(repo)
+    st = status(repo, merge_moves)
     dirty = len({e["path"] for e in st["staged"] + st["unstaged"]} | set(st["conflicts"]))
     data["dirty_count"] = dirty
     for item in data["local"]:
@@ -1990,21 +2175,25 @@ def _numstat_for_commit(repo: Path, commit_hash: str, rel: str) -> dict | None:
     return _parse_numstat(raw)
 
 
-def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged") -> dict:
+def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged",
+               old_rel: str | None = None) -> dict:
     if not rel:
         raise ApiError(400, "path_required", "缺少文件路径")
     if mode not in ("unstaged", "staged", "all"):
         raise ApiError(400, "bad_mode", "mode 只能是 unstaged/staged/all")
     path = resolve_file(repo, rel, must_exist=False)
+    old_real = _rel_path(old_rel)
+    if old_real:
+        resolve_file(repo, old_real, must_exist=False)
     kind = kind_for_path(rel)
     if mode == "all":
-        old_spec, new_spec = f"HEAD:{rel}", None
+        old_spec, new_spec = f"HEAD:{old_real or rel}", None
         old_path, new_path = None, path
     elif mode == "unstaged":
-        old_spec, new_spec = f":{rel}", None
+        old_spec, new_spec = (f"HEAD:{old_real}" if old_real else f":{rel}"), None
         old_path, new_path = None, path
     else:
-        old_spec, new_spec = f"HEAD:{rel}", f":{rel}"
+        old_spec, new_spec = f"HEAD:{old_real or rel}", f":{rel}"
         old_path = new_path = None
     old_size = _work_size(path) if old_spec is None else _git_blob_size(repo, old_spec)
     new_size = _work_size(path) if new_spec is None else _git_blob_size(repo, new_spec)
@@ -2267,13 +2456,30 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
             "work_sha": _sha256_file(path)}
 
 
-def discard_paths(repo: Path, paths: list[str]) -> dict:
+def discard_paths(repo: Path, paths: list[str], merge_moves: bool = False) -> dict:
     """Restore selected tracked files to HEAD and delete untracked files."""
     if not paths:
         raise ApiError(400, "no_paths", "没有要丢弃的文件")
+    pairs = _active_move_pairs(repo) if merge_moves else []
+    by_new = {p["new"]: p for p in pairs}
+    by_old = {p["old"]: p for p in pairs}
+    removed: set[tuple[str, str]] = set()
     done: list[str] = []
     for rel in paths:
         path = resolve_file(repo, rel, must_exist=False)
+        pair = by_new.get(rel) or by_old.get(rel)
+        if pair:
+            old, new = pair["old"], pair["new"]
+            run_git_text(repo, ["checkout", "HEAD", "--", old])
+            new_path = resolve_file(repo, new, must_exist=False)
+            if new_path.exists():
+                if new_path.is_dir():
+                    shutil.rmtree(new_path)
+                else:
+                    new_path.unlink()
+            removed.add((old, new))
+            done.append(rel)
+            continue
         try:
             run_git_text(repo, ["ls-files", "--error-unmatch", "--", rel])
             tracked = True
@@ -2297,6 +2503,12 @@ def discard_paths(repo: Path, paths: list[str]) -> dict:
                 else:
                     path.unlink()
         done.append(rel)
+    if removed:
+        kept = [
+            p for p in _load_move_pairs(repo)
+            if (p["old"], p["new"]) not in removed
+        ]
+        _save_move_pairs(repo, kept)
     return {"paths": done}
 
 

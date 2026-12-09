@@ -183,7 +183,7 @@
         (state.selected.has(f.path) ? " sel" : "") +
         (state.active === f.path ? " active" : "");
       row.dataset.path = f.path;
-      row.title = f.path;
+      row.title = f.old_path ? `${f.old_path} → ${f.path}` : f.path;
       row.draggable = state.layout === "tree";
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
@@ -407,6 +407,7 @@
         repo,
         hidden: state.showHidden ? 1 : 0,
         ignored: state.showIgnored ? 1 : 0,
+        merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
       });
       state.files = data.files || [];
       state.dirs = data.dirs || [];
@@ -506,6 +507,11 @@
       return (f && f.kind) || (window.GitImageDiff ? window.GitImageDiff.kindForPath(path) : null);
     }
 
+    function oldPathFor(path) {
+      const f = state.files.find((x) => x.path === path);
+      return (f && f.old_path) || "";
+    }
+
     function isCleanPath(path) {
       const f = state.files.find((x) => x.path === path);
       return !!(f && !f.status);
@@ -552,8 +558,13 @@
     }
 
     function imageGroup(d, path, mode) {
-      const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, mode, side })}`;
-      return { ...d, old_url: blobUrl("old"), new_url: blobUrl("new") };
+      const oldPath = d.old_path || oldPathFor(path);
+      const blobUrl = (side) => {
+        const params = { repo, path, mode, side };
+        if (oldPath) params.old_path = oldPath;
+        return `/api/blob?${new URLSearchParams(params)}`;
+      };
+      return { ...d, old_path: oldPath, old_url: blobUrl("old"), new_url: blobUrl("new") };
     }
 
     function mountImageDiff(host, path, initialMode) {
@@ -565,7 +576,8 @@
         if (inst) { inst.destroy(); inst = null; }
         host.innerHTML = `<div class="hint pad">加载图片…</div>`;
         try {
-          const d = await get("/api/hunks", { repo, path, mode });
+          const oldPath = oldPathFor(path);
+          const d = await get("/api/hunks", { repo, path, mode, old_path: oldPath });
           if (my !== token) return;
           if (!d.kind) {
             host.innerHTML = `<div class="hint pad">这个文件需要文本编辑器</div>`;
@@ -950,7 +962,10 @@
 
     function stageMany(paths, mode) {
       if (!paths.length) return;
-      post("/api/stage", { repo, paths, mode }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err"));
+      post("/api/stage", {
+        repo, paths, mode,
+        merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+      }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err"));
     }
 
     async function deleteMany(paths) {
@@ -1037,6 +1052,18 @@
         ]);
         return;
       }
+      const discardMove = async () => {
+        if (!f.old_path) return;
+        if (!(await window.GitWeb.confirm(
+          "丢弃移动",
+          `恢复 ${f.old_path}，并删除 ${f.path}？`,
+          { okLabel: "丢弃移动", danger: true },
+        ))) return;
+        post("/api/discard", {
+          repo, paths: [f.path], confirm: true,
+          merge_moves: 1,
+        }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+      };
       menuAt(e, [
         { label: "打开", run: () => openFile(f.path) },
         { label: "查看历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: f.path }) },
@@ -1053,10 +1080,12 @@
           if (!n || n === f.path) return;
           post("/api/file-rename", { repo, old: f.path, new: n }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
         } },
-        { label: "删除…", danger: true, run: async () => {
-          if (!(await window.GitWeb.confirm("删除文件", `删除 ${f.path}？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
-          post("/api/file-delete", { repo, path: f.path, confirm: true }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
-        } },
+        f.old_path
+          ? { label: "丢弃这次移动…", danger: true, run: discardMove }
+          : { label: "删除…", danger: true, run: async () => {
+            if (!(await window.GitWeb.confirm("删除文件", `删除 ${f.path}？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
+            post("/api/file-delete", { repo, path: f.path, confirm: true }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+          } },
       ]);
     }
 

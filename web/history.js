@@ -113,7 +113,10 @@
 
     async function loadDirty() {
       try {
-        const st = await get("/api/status", { repo });
+        const st = await get("/api/status", {
+          repo,
+          merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+        });
         const paths = new Set();
         for (const f of st.staged || []) paths.add(f.path);
         for (const f of st.unstaged || []) paths.add(f.path);

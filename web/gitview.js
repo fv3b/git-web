@@ -189,8 +189,14 @@
     async function refreshSidebar() {
       try {
         const [refs, st, stash] = await Promise.all([
-          get("/api/branches", { repo }),
-          get("/api/status", { repo }),
+          get("/api/branches", {
+            repo,
+            merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+          }),
+          get("/api/status", {
+            repo,
+            merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+          }),
           get("/api/stashes", { repo }),
         ]);
         state.refs = refs;

@@ -6,6 +6,7 @@
   const params = new URLSearchParams(location.search);
   const RECENT_KEY = "git-web.recent";
   const THEME_KEY = "git-web.theme";
+  const MERGE_MOVES_KEY = "git-web.mergeMoves";
   const rawView = params.get("view");
   const startView = rawView === "git" || rawView === "status" || rawView === "history"
     ? "git"
@@ -28,7 +29,19 @@
     showRemoteUrls,
     setGitLocation, refreshWorktree, openInWorktree,
     getTheme, setTheme: (theme) => applyTheme(theme, { persist: true }),
+    mergeMoves,
   };
+
+  function mergeMoves() {
+    try { return localStorage.getItem(MERGE_MOVES_KEY) !== "0"; } catch (e) { return true; }
+  }
+
+  function setMergeMoves(on) {
+    try { localStorage.setItem(MERGE_MOVES_KEY, on ? "1" : "0"); } catch (e) {}
+    refreshRepo().catch(() => {});
+    if (gitEl && window.GitManage) window.GitManage.refresh(gitEl);
+    refreshWorktree();
+  }
 
   function getTheme() {
     return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
@@ -402,7 +415,10 @@
 
   async function refreshRepo() {
     if (!state.repo) return;
-    state.info = await get("/api/repo", { repo: state.repo });
+    state.info = await get("/api/repo", {
+      repo: state.repo,
+      merge_moves: mergeMoves() ? 1 : 0,
+    });
     remember(state.repo);
     renderHeader();
     window.dispatchEvent(new CustomEvent("git-web:repo-changed"));
@@ -595,6 +611,24 @@
   }
 
   $("btn-home").onclick = () => navigate({ repo: "", view: "worktree", tab: "status", path: "" });
+  const settingsBtn = $("btn-settings");
+  if (settingsBtn) {
+    settingsBtn.onclick = (e) => {
+      e.stopPropagation();
+      if (!window.GitCtx) return;
+      const on = mergeMoves();
+      GitCtx.menu(e, [
+        {
+          label: `${on ? "✓ " : "　"}移动合并为一条`,
+          run: () => setMergeMoves(!on),
+        },
+        {
+          label: on ? "取消暂存：一次完成" : "取消暂存：和 SourceTree 一样两次",
+          disabled: true,
+        },
+      ]);
+    };
+  }
   const repoBlock = document.querySelector(".repo-block");
   if (repoBlock) {
     repoBlock.addEventListener("contextmenu", (e) => {

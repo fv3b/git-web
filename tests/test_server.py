@@ -115,6 +115,36 @@ class ServerTests(unittest.TestCase):
         )
         self.assertNotEqual(status, 200)
 
+    def test_move_merge_flag(self):
+        status, _ = self.srv.request(
+            "/api/file-rename", method="POST",
+            body={"repo": str(self.repo), "old": "a.txt", "new": "b.txt"},
+        )
+        self.assertEqual(status, 200)
+        status, raw = self.srv.request(
+            f"/api/status?repo={self.q(self.repo)}&merge_moves=0",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual({f["path"] for f in raw["unstaged"]}, {"a.txt", "b.txt"})
+        status, merged = self.srv.request(
+            f"/api/status?repo={self.q(self.repo)}&merge_moves=1",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(len(merged["unstaged"]), 1)
+        self.assertEqual(merged["unstaged"][0]["status"], "R")
+        self.assertEqual(merged["unstaged"][0]["old_path"], "a.txt")
+        status, tree = self.srv.request(
+            f"/api/tree?repo={self.q(self.repo)}&merge_moves=1",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([f["path"] for f in tree["files"]], ["b.txt"])
+        status, _ = self.srv.request(
+            "/api/stage", method="POST",
+            body={"repo": str(self.repo), "paths": ["b.txt"], "mode": "stage", "merge_moves": 1},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(git(self.repo, "status", "--short").strip(), "R  a.txt -> b.txt")
+
     def test_blob_serves_worktree_and_index(self):
         (self.repo / "img.png").write_bytes(PNG_A)
         git(self.repo, "add", "img.png")

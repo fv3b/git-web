@@ -42,6 +42,13 @@ def _int_query(query: dict, name: str, default: int) -> int:
         return default
 
 
+def _flag(data: dict, query: dict, name: str) -> bool:
+    raw = data.get(name)
+    if raw is None:
+        raw = (query.get(name) or [""])[0]
+    return raw is True or raw == 1 or str(raw).lower() in ("1", "true")
+
+
 def _split_path(path: str) -> tuple[str, dict]:
     parsed = urlparse(path)
     return parsed.path, parse_qs(parsed.query, keep_blank_values=True)
@@ -68,7 +75,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, "app": APP_NAME}
     if path == "/api/repo" and method == "GET":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.repo_info(repo)}
+        return 200, {"ok": True, **git_ops.repo_info(repo, _flag(data, query, "merge_moves"))}
     if path == "/api/git-init" and method == "POST":
         raw = data.get("path") or (query.get("path") or [None])[0]
         return 200, {"ok": True, **git_ops.init_repo(raw)}
@@ -76,7 +83,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         repo = _repo_from(data, query)
         hidden = (query.get("hidden") or ["0"])[0] in ("1", "true")
         ignored = (query.get("ignored") or ["0"])[0] in ("1", "true")
-        files = git_ops.tree(repo, hidden, ignored)
+        files = git_ops.tree(repo, hidden, ignored, _flag(data, query, "merge_moves"))
         return 200, {
             "ok": True,
             "files": files,
@@ -85,7 +92,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         }
     if path == "/api/status" and method == "GET":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.status(repo)}
+        return 200, {"ok": True, **git_ops.status(repo, _flag(data, query, "merge_moves"))}
     if path == "/api/file" and method == "GET":
         repo = _repo_from(data, query)
         rel = (query.get("path") or [None])[0]
@@ -112,7 +119,10 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.save_file(repo, data.get("path"), data.get("text", ""))}
     if path == "/api/stage" and method == "POST":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.stage_paths(repo, data.get("paths") or [], data.get("mode", "stage"))}
+        return 200, {"ok": True, **git_ops.stage_paths(
+            repo, data.get("paths") or [], data.get("mode", "stage"),
+            _flag(data, query, "merge_moves"),
+        )}
     if path == "/api/stat" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.stat_docs(repo, data.get("docs") or [])}
@@ -161,7 +171,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.fetch(repo, data.get("remote") or "origin")}
     if path == "/api/branches" and method == "GET":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.branches(repo)}
+        return 200, {"ok": True, **git_ops.branches(repo, _flag(data, query, "merge_moves"))}
     if path == "/api/stashes" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.stash_list(repo)}
@@ -226,6 +236,7 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.file_hunks(
             repo, (query.get("path") or [""])[0], (query.get("mode") or ["unstaged"])[0],
+            (query.get("old_path") or [None])[0],
         )}
     if path == "/api/commit-hunks" and method == "GET":
         repo = _repo_from(data, query)
@@ -242,7 +253,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         repo = _repo_from(data, query)
         if not data.get("confirm"):
             raise ApiError(400, "confirm_required", "丢弃改动需要确认")
-        return 200, {"ok": True, **git_ops.discard_paths(repo, data.get("paths") or [])}
+        return 200, {"ok": True, **git_ops.discard_paths(
+            repo, data.get("paths") or [], _flag(data, query, "merge_moves"),
+        )}
     if path == "/api/open-folder" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.open_folder(repo, data.get("path"))}
@@ -282,6 +295,7 @@ class Handler(BaseHTTPRequestHandler):
         commit_hash = (query.get("hash") or [None])[0]
         data, ctype = git_ops.read_blob(
             repo, rel, side or "", mode=mode, commit_hash=commit_hash,
+            old_rel=(query.get("old_path") or [None])[0],
         )
         headers = {"X-Content-Type-Options": "nosniff"}
         if ctype == "image/svg+xml":

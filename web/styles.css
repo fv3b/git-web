@@ -121,6 +121,7 @@ button { cursor: pointer; }
 .view-switch button { border: 0; background: var(--card); padding: 4px 14px; color: var(--muted); }
 .view-switch button.on { background: var(--selected); color: #fff; }
 .theme-btn { flex: none; width: 28px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--card); color: var(--muted); font-size: 12px; line-height: 1; }
+.settings-btn { font-size: 16px; }
 .theme-btn:hover { border-color: var(--accent); color: var(--accent); }
 .btn {
   border: 1px solid var(--line);

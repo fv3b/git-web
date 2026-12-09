@@ -241,7 +241,10 @@
     async function refresh() {
       const token = ++state.refreshToken;
       try {
-        const st = await get("/api/status", { repo });
+        const st = await get("/api/status", {
+          repo,
+          merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+        });
         if (token !== state.refreshToken) return;
         state.staged = st.staged || [];
         state.conflicts = st.conflicts || [];
@@ -282,8 +285,14 @@
           const f = findRow(item);
           if (!f) return null;
           const mode = item.section === "staged" ? "staged" : "unstaged";
-          const d = await get("/api/hunks", { repo, path: f.path, mode });
-          const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path: f.path, mode, side })}`;
+          const d = await get("/api/hunks", {
+            repo, path: f.path, mode, old_path: f.old_path || "",
+          });
+          const blobUrl = (side) => {
+            const params = { repo, path: f.path, mode, side };
+            if (f.old_path) params.old_path = f.old_path;
+            return `/api/blob?${new URLSearchParams(params)}`;
+          };
           return {
             path: f.path,
             status: f.status || "M",
@@ -352,7 +361,11 @@
         });
       }
       if (unstaged.length) {
-        menu.push({ label: unstaged.length > 1 ? `丢弃选中的 ${unstaged.length} 个文件的改动…` : "丢弃文件改动…", danger: true, run: () => discardFiles(unstaged) });
+        const one = unstaged.length === 1 ? findRow(unstaged[0]) : null;
+        const label = one && one.merged
+          ? "丢弃这次移动…"
+          : (unstaged.length > 1 ? `丢弃选中的 ${unstaged.length} 个文件的改动…` : "丢弃文件改动…");
+        menu.push({ label, danger: true, run: () => discardFiles(unstaged) });
       }
       menu.push(null);
       if (single) {
@@ -373,7 +386,10 @@
 
     async function move(f, mode) {
       try {
-        await post("/api/stage", { repo, paths: [f.path], mode });
+        await post("/api/stage", {
+          repo, paths: [f.path], mode,
+          merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+        });
         await refresh();
         afterChange();
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
@@ -383,7 +399,10 @@
       const paths = [...new Set(items.map((x) => x.path))];
       if (!paths.length) return;
       try {
-        await post("/api/stage", { repo, paths, mode });
+        await post("/api/stage", {
+          repo, paths, mode,
+          merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+        });
         await refresh();
         afterChange();
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
@@ -392,10 +411,19 @@
     async function discardFiles(items) {
       const paths = [...new Set(items.map((x) => x.path))];
       if (!paths.length) return;
+      const only = items.length === 1 ? findRow(items[0]) : null;
+      const merged = !!(only && (only.merged || only.old_path));
       const label = paths.length === 1 ? paths[0] : `${paths.length} 个文件`;
-      if (!(await window.GitWeb.confirm("丢弃文件改动", `丢弃 ${label} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`, { okLabel: "丢弃", danger: true }))) return;
+      const title = merged ? "丢弃这次移动" : "丢弃文件改动";
+      const message = merged
+        ? `恢复 ${only.old_path}，并删除 ${only.path}？这个移动会消失。`
+        : `丢弃 ${label} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`;
+      if (!(await window.GitWeb.confirm(title, message, { okLabel: merged ? "丢弃移动" : "丢弃", danger: true }))) return;
       try {
-        await post("/api/discard", { repo, paths, confirm: true });
+        await post("/api/discard", {
+          repo, paths, confirm: true,
+          merge_moves: merged ? 1 : (window.GitWeb.mergeMoves() ? 1 : 0),
+        });
         window.GitWeb.toast("已丢弃 " + label);
         await refresh();
         afterChange();
@@ -414,7 +442,10 @@
     async function all(mode, paths) {
       if (!paths.length) return;
       try {
-        await post("/api/stage", { repo, paths, mode });
+        await post("/api/stage", {
+          repo, paths, mode,
+          merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+        });
         await refresh();
         afterChange();
       } catch (e) { window.GitWeb.toast(e.message, "err"); }

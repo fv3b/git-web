@@ -777,7 +777,7 @@ class GitOpsTests(unittest.TestCase):
             st = git_ops.status(repo)
             self.assertEqual(st["staged"][0]["status"], "R")
             self.assertEqual(st["staged"][0]["old_path"], "a.txt")
-            git_ops.stage_paths(repo, ["b.txt"], "unstage")
+            git_ops.stage_paths(repo, ["b.txt"], "unstage", merge_moves=True)
             st = git_ops.status(repo)
             self.assertEqual(st["staged"], [])
             unstaged = {f["path"]: f["status"] for f in st["unstaged"]}
@@ -797,6 +797,84 @@ class GitOpsTests(unittest.TestCase):
             self.assertEqual(st["staged"][0]["status"], "R")
             self.assertEqual(st["staged"][0]["path"], "b.txt")
             self.assertEqual(st["staged"][0]["old_path"], "a.txt")
+
+    def test_merge_move_status_stage_unstage_discard(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.rename_file(repo, "a.txt", "b.txt")
+            raw = git_ops.status(repo)
+            self.assertEqual(raw["staged"], [])
+            self.assertEqual({f["path"]: f["status"] for f in raw["unstaged"]}, {"a.txt": "D", "b.txt": "U"})
+            merged = git_ops.status(repo, merge_moves=True)
+            self.assertEqual(merged["staged"], [])
+            self.assertEqual(len(merged["unstaged"]), 1)
+            self.assertEqual(merged["unstaged"][0]["status"], "R")
+            self.assertEqual(merged["unstaged"][0]["old_path"], "a.txt")
+            tree = git_ops.tree(repo, merge_moves=True)
+            self.assertEqual([f["path"] for f in tree], ["b.txt"])
+            self.assertEqual(tree[0]["status"], "R")
+            self.assertEqual(tree[0]["old_path"], "a.txt")
+            git_ops.stage_paths(repo, ["b.txt"], "stage", merge_moves=True)
+            staged = git_ops.status(repo, merge_moves=True)
+            self.assertEqual(staged["unstaged"], [])
+            self.assertEqual(staged["staged"][0]["status"], "R")
+            git_ops.stage_paths(repo, ["b.txt"], "unstage", merge_moves=True)
+            unstaged = git_ops.status(repo, merge_moves=True)
+            self.assertEqual(unstaged["staged"], [])
+            self.assertEqual(len(unstaged["unstaged"]), 1)
+            self.assertEqual(unstaged["unstaged"][0]["old_path"], "a.txt")
+            git_ops.discard_paths(repo, ["b.txt"], merge_moves=True)
+            clean = git_ops.status(repo)
+            self.assertEqual(clean["staged"], [])
+            self.assertEqual(clean["unstaged"], [])
+            self.assertTrue((repo / "a.txt").exists())
+            self.assertFalse((repo / "b.txt").exists())
+
+    def test_unstage_rename_without_merge_is_two_step(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git(repo, "mv", "a.txt", "b.txt")
+            git_ops.stage_paths(repo, ["b.txt"], "unstage", merge_moves=False)
+            st = git_ops.status(repo)
+            self.assertEqual([f["path"] for f in st["staged"]], ["a.txt"])
+            self.assertEqual([f["path"] for f in st["unstaged"]], ["b.txt"])
+            git_ops.stage_paths(repo, ["a.txt"], "unstage", merge_moves=False)
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"], [])
+            self.assertEqual({f["path"] for f in st["unstaged"]}, {"a.txt", "b.txt"})
+
+    def test_chained_pending_move_uses_original_old_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.rename_file(repo, "a.txt", "b.txt")
+            git_ops.rename_file(repo, "b.txt", "c.txt")
+            st = git_ops.status(repo, merge_moves=True)
+            self.assertEqual(len(st["unstaged"]), 1)
+            self.assertEqual(st["unstaged"][0]["path"], "c.txt")
+            self.assertEqual(st["unstaged"][0]["old_path"], "a.txt")
+
+    def test_move_pair_survives_raw_stage_unstage(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.rename_file(repo, "a.txt", "b.txt")
+            git_ops.stage_paths(repo, ["a.txt"], "stage", merge_moves=False)
+            git_ops.stage_paths(repo, ["b.txt"], "stage", merge_moves=False)
+            self.assertEqual(git_ops.status(repo)["staged"][0]["status"], "R")
+            git_ops.stage_paths(repo, ["b.txt"], "unstage", merge_moves=False)
+            st = git_ops.status(repo)
+            self.assertEqual([f["path"] for f in st["staged"]], ["a.txt"])
+            git_ops.stage_paths(repo, ["a.txt"], "unstage", merge_moves=False)
+            merged = git_ops.status(repo, merge_moves=True)
+            self.assertEqual(len(merged["unstaged"]), 1)
+            self.assertEqual(merged["unstaged"][0]["old_path"], "a.txt")
+
+    def test_file_hunks_accepts_old_path_for_move(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.rename_file(repo, "a.txt", "b.txt")
+            d = git_ops.file_hunks(repo, "b.txt", "unstaged", old_rel="a.txt")
+            self.assertEqual(d["old_size"], len(b"one\ntwo\nthree\n"))
+            self.assertEqual(d["new_size"], len(b"one\ntwo\nthree\n"))
 
     def test_rename_tracked_uses_filesystem_move(self):
         with tempfile.TemporaryDirectory() as td:
