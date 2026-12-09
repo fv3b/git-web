@@ -307,8 +307,14 @@
       ],
     }).then((v) => (typeof v === "string" ? v : undefined));
   }
+  let maskPressed = false;
+  $("modal-mask").addEventListener("pointerdown", (e) => {
+    maskPressed = e.target === $("modal-mask");
+  });
   $("modal-mask").addEventListener("click", (e) => {
-    if (e.target !== $("modal-mask")) return;
+    const fromMask = maskPressed && e.target === $("modal-mask");
+    maskPressed = false;
+    if (!fromMask) return;
     if (modalMaskLocked) return;
     hideModal();
   });
