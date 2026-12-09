@@ -314,6 +314,42 @@ class HistoryOpsTests(unittest.TestCase):
                 git_ops.delete_remote_branch(repo, "origin", "main")
             self.assertEqual(ctx.exception.code, "branch_protected")
 
+    def test_annotated_tag_detail_and_remote_tags(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = make_repo(base)
+            bare = base / "remote.git"
+            git(base, "init", "--bare", "-q", str(bare))
+            git(repo, "remote", "add", "origin", str(bare))
+
+            res = git_ops.create_tag(repo, "v-note", None, "milestone\n\nlong explanation")
+            self.assertTrue(res["annotated"])
+            tags = {t["name"]: t for t in git_ops.refs(repo)["tags"]}
+            self.assertTrue(tags["v-note"]["annotated"])
+            self.assertEqual(tags["v-note"]["message"], "milestone")
+            detail = git_ops.tag_detail(repo, "v-note")
+            self.assertTrue(detail["annotated"])
+            self.assertIn("long explanation", detail["message"])
+            self.assertEqual(detail["tagger"], "Test User")
+
+            git(repo, "tag", "v-light")
+            light = git_ops.tag_detail(repo, "v-light")
+            self.assertFalse(light["annotated"])
+            self.assertEqual(light["message"], "")
+
+            git(repo, "push", "-q", "origin", "--tags")
+            remote = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
+            self.assertIn("v-note", remote)
+
+            # Remote-only tag can be fetched back, then deleted from the remote.
+            git(repo, "tag", "-d", "v-note")
+            self.assertNotIn("v-note", [t["name"] for t in git_ops.refs(repo)["tags"]])
+            git_ops.fetch_tag(repo, "origin", "v-note")
+            self.assertIn("v-note", [t["name"] for t in git_ops.refs(repo)["tags"]])
+            git_ops.delete_remote_tag(repo, "origin", "v-note")
+            remote = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
+            self.assertNotIn("v-note", remote)
+
     def test_pull_uses_configured_upstream(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

@@ -215,6 +215,22 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/tag-delete" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.delete_tag(repo, data.get("name"))}
+    if path == "/api/tag-detail" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.tag_detail(repo, (query.get("name") or [""])[0])}
+    if path == "/api/remote-tags" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.remote_tags(repo)}
+    if path == "/api/tag-fetch" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.fetch_tag(
+            repo, data.get("remote"), data.get("name"),
+        )}
+    if path == "/api/remote-tag-delete" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.delete_remote_tag(
+            repo, data.get("remote"), data.get("name"),
+        )}
     if path == "/api/remote-branch-delete" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.delete_remote_branch(
@@ -233,7 +249,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         )}
     if path == "/api/tag" and method == "POST":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.create_tag(repo, data.get("name"), data.get("commit"))}
+        return 200, {"ok": True, **git_ops.create_tag(
+            repo, data.get("name"), data.get("commit"), data.get("message"),
+        )}
     if path == "/api/log" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.log(

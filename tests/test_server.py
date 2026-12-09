@@ -187,6 +187,53 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("release", git(bare, "branch"))
 
+    def test_tag_routes(self):
+        bare = Path(self.td.name) / "remote.git"
+        git(Path(self.td.name), "init", "--bare", "-q", str(bare))
+        git(self.repo, "remote", "add", "origin", str(bare))
+        git(self.repo, "push", "-q", "-u", "origin", "main")
+        status, data = self.srv.request(
+            "/api/tag",
+            method="POST",
+            body={"repo": str(self.repo), "name": "v-api", "message": "release note"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["annotated"])
+        status, data = self.srv.request(
+            f"/api/tag-detail?repo={self.q(self.repo)}&name=v-api",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["message"], "release note")
+
+        git(self.repo, "push", "-q", "origin", "--tags")
+        status, data = self.srv.request(f"/api/remote-tags?repo={self.q(self.repo)}")
+        self.assertEqual(status, 200)
+        self.assertIn("v-api", data["remotes"]["origin"]["tags"])
+
+        status, data = self.srv.request(
+            "/api/tag-delete",
+            method="POST",
+            body={"repo": str(self.repo), "name": "v-api"},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("v-api", git(self.repo, "tag"))
+        status, data = self.srv.request(
+            "/api/tag-fetch",
+            method="POST",
+            body={"repo": str(self.repo), "remote": "origin", "name": "v-api"},
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("v-api", git(self.repo, "tag"))
+
+        status, data = self.srv.request(
+            "/api/remote-tag-delete",
+            method="POST",
+            body={"repo": str(self.repo), "remote": "origin", "name": "v-api"},
+        )
+        self.assertEqual(status, 200)
+        status, data = self.srv.request(f"/api/remote-tags?repo={self.q(self.repo)}")
+        self.assertNotIn("v-api", data["remotes"]["origin"]["tags"])
+
     def test_blob_serves_worktree_and_index(self):
         (self.repo / "img.png").write_bytes(PNG_A)
         git(self.repo, "add", "img.png")

@@ -1098,13 +1098,63 @@
     }
 
     async function tagAt(hash) {
-      const name = await window.GitWeb.prompt("在此打标签", "标签名：", "");
-      if (!name) return;
-      post("/api/tag", { repo, name, commit: hash }).then(() => {
-        window.GitWeb.toast("已打标签 " + name);
+      const body = document.createElement("div");
+      body.className = "dialog-fields";
+      const nameField = document.createElement("label");
+      nameField.className = "dialog-field";
+      const nameLabel = document.createElement("span");
+      nameLabel.textContent = "标签名";
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.placeholder = "例如 v1.0";
+      nameField.append(nameLabel, nameInput);
+      const msgField = document.createElement("label");
+      msgField.className = "dialog-field";
+      const msgLabel = document.createElement("span");
+      msgLabel.textContent = "说明（可选）";
+      const msgInput = document.createElement("textarea");
+      msgInput.rows = 4;
+      msgInput.placeholder = "例如：1.0 里程碑，完成登录和部署流程";
+      msgField.append(msgLabel, msgInput);
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      note.textContent = "填写说明会创建附注标签；留空创建轻量标签。标签名是标题，说明里可以写长句。";
+      const error = document.createElement("div");
+      error.className = "dialog-note push-error";
+      error.hidden = true;
+      body.append(nameField, msgField, note, error);
+      const result = await window.GitWeb.dialog({
+        title: "在此打标签",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "打标签",
+            kind: "primary",
+            getValue: () => {
+              const name = nameInput.value.trim();
+              if (!name) {
+                error.textContent = "请输入标签名";
+                error.hidden = false;
+                nameInput.focus();
+                return undefined;
+              }
+              return { name, message: msgInput.value.trim() };
+            },
+          },
+        ],
+      });
+      if (!result) return;
+      try {
+        await post("/api/tag", {
+          repo, name: result.name, commit: hash, message: result.message,
+        });
+        window.GitWeb.toast("已打标签 " + result.name);
         reload();
         if (opts.onChanged) opts.onChanged();
-      }).catch((err) => window.GitWeb.toast(err.message, "err"));
+      } catch (err) {
+        window.GitWeb.toast("打标签失败：" + err.message, "err");
+      }
     }
 
     function resetMenu(hash) {

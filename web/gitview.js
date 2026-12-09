@@ -16,6 +16,9 @@
       stashes: [],
       selectedStash: null,
       activeRef: "",
+      remoteTags: {},
+      remoteTagsLoaded: false,
+      tagToken: 0,
       panes: {},
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
@@ -32,7 +35,7 @@
             <div id="side-branches" class="refs-list"></div>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title"><span>标签</span></div>
+            <div class="git-side-title" title="标签是本地引用；徽标表示远程是否有同名标签"><span>标签</span></div>
             <div id="side-tags" class="refs-list"></div>
           </div>
           <div class="git-side-section">
@@ -96,7 +99,30 @@
       setCount($("side-stash-count"), state.stashes.length);
     }
 
-    function refBadges(item, isCurrent) {
+    function tagBadges(item) {
+      const out = [];
+      if (item.annotated) {
+        out.push(`<span class="ref-badge tag-note" title="${esc(item.message || "附注标签（hover 或右键查看说明）")}">注</span>`);
+      }
+      const remotes = item.tagRemotes || {};
+      for (const remote of Object.keys(remotes).sort()) {
+        const entry = remotes[remote] || {};
+        const diverged = !item.remoteOnly && item.object_sha
+          && entry.sha && entry.sha !== item.object_sha;
+        const tip = diverged
+          ? `${remote}/${item.name}：远程与本地指向不同对象`
+          : `${remote}/${item.name}：远程也有这个标签`;
+        out.push(`<span class="ref-badge tag-remote${diverged ? " diverged" : ""}" title="${esc(tip)}">${esc(remote)}${diverged ? "≠" : ""}</span>`);
+      }
+      if (!item.remoteOnly && state.remoteTagsLoaded && !Object.keys(remotes).length
+          && (currentInfo().remotes || []).length) {
+        out.push(`<span class="ref-badge tag-local-only" title="远程没有这个标签">未推送</span>`);
+      }
+      return out.join("");
+    }
+
+    function refBadges(kind, item, isCurrent) {
+      if (kind === "tag") return tagBadges(item);
       if (!window.GitBadges) return "";
       return GitBadges.html({
         dirty: isCurrent ? (state.dirty || (state.refs && state.refs.dirty_count) || 0) : 0,
@@ -127,10 +153,17 @@
       const tracked = kind === "remote" && currentItem && currentItem.upstream === item.name;
       const activeKey = kind + ":" + item.name;
       const active = state.activeRef === activeKey;
-      btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "") + (tracked ? " tracked" : "");
+      btn.className = "ref-row" + (isCurrent ? " current" : "") + (active ? " on" : "")
+        + (tracked ? " tracked" : "") + (item.remoteOnly ? " remote-tag" : "");
       btn.title = tracked ? `${item.name}（当前分支的上游）` : item.name;
-      btn.innerHTML = `<span class="ref-name">${esc(item.name)}</span><span class="ref-badges">${refBadges(item, isCurrent)}</span>`;
-      btn.onclick = () => selectRef(kind, item);
+      if (kind === "tag" && item.annotated && item.message) {
+        btn.title = `${item.name}\n${item.message}`;
+      }
+      btn.innerHTML = `<span class="ref-name">${esc(item.name)}</span><span class="ref-badges">${refBadges(kind, item, isCurrent)}</span>`;
+      btn.onclick = () => {
+        if (kind === "tag" && item.remoteOnly) selectRemoteTag(item);
+        else selectRef(kind, item);
+      };
       btn.oncontextmenu = (e) => {
         e.preventDefault();
         if (!window.GitCtx) return;
@@ -150,13 +183,31 @@
           const parts = splitRemoteRef(item.name);
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           items.push({ label: `抓取 ${parts.remote}`, run: () => fetchRemote(parts.remote) });
+        } else if (kind === "tag" && item.remoteOnly) {
+          items.push({ label: "定位到该提交", run: () => selectRemoteTag(item) });
+          items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
+          for (const remote of Object.keys(item.tagRemotes || {}).sort()) {
+            items.push({ label: `抓取 ${remote} 的此标签`, run: () => fetchTag(remote, item.name) });
+          }
+          items.push(null, {
+            label: "删除远程标签…",
+            danger: true,
+            run: () => deleteRemoteTagDialog(item.name, Object.keys(item.tagRemotes || {})),
+          });
+          GitCtx.menu(e, items);
+          return;
+        } else if (kind === "tag") {
+          items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
+          items.push({ label: "查看标签说明…", run: () => showTagDetail(item.name) });
+          items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
+          items.push(null, { label: "删除标签…", danger: true, run: () => deleteTag(item.name) });
+          GitCtx.menu(e, items);
+          return;
         } else {
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
         }
         items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
-        if (kind === "tag") {
-          items.push(null, { label: "删除标签…", danger: true, run: () => deleteTag(item.name) });
-        } else if (kind === "remote") {
+        if (kind === "remote") {
           const parts = splitRemoteRef(item.name);
           if (parts.branch && parts.branch !== "HEAD") {
             if (parts.branch === "main") {
@@ -224,8 +275,42 @@
       remotes.replaceChildren();
       if (!refs.local.length) branches.innerHTML = `<div class="hint pad-sm">没有分支</div>`;
       for (const b of refs.local) branches.appendChild(refRow("branch", b));
-      if (!refs.tags.length) tags.innerHTML = `<div class="hint pad-sm">没有标签</div>`;
+      const remoteInfo = state.remoteTags || {};
+      for (const t of refs.tags) {
+        t.tagRemotes = {};
+        for (const [remote, data] of Object.entries(remoteInfo)) {
+          const entry = data && data.tags && data.tags[t.name];
+          if (entry) t.tagRemotes[remote] = entry;
+        }
+      }
+      const localNames = new Set((refs.tags || []).map((t) => t.name));
+      const remoteOnly = new Map();
+      for (const [remote, data] of Object.entries(remoteInfo)) {
+        for (const [name, entry] of Object.entries((data && data.tags) || {})) {
+          if (localNames.has(name)) continue;
+          let item = remoteOnly.get(name);
+          if (!item) {
+            item = {
+              name, sha: entry.commit || entry.sha || "", remoteOnly: true,
+              annotated: false, message: "", tagRemotes: {},
+            };
+            remoteOnly.set(name, item);
+          }
+          item.tagRemotes[remote] = entry;
+          if (!item.sha) item.sha = entry.commit || entry.sha || "";
+        }
+      }
+      if (!refs.tags.length && !remoteOnly.size) tags.innerHTML = `<div class="hint pad-sm">没有标签</div>`;
       for (const t of refs.tags) tags.appendChild(refRow("tag", t));
+      if (remoteOnly.size) {
+        const title = document.createElement("div");
+        title.className = "refs-group-title";
+        title.textContent = "仅远程";
+        tags.appendChild(title);
+        for (const item of [...remoteOnly.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+          tags.appendChild(refRow("tag", item));
+        }
+      }
       if (!refs.remote.length) remotes.innerHTML = `<div class="hint pad-sm">没有远程</div>`;
       for (const r of refs.remote) remotes.appendChild(refRow("remote", r));
       renderStashes();
@@ -233,6 +318,27 @@
       $("remote-fetch").disabled = !hasRemote;
       $("git-pull").disabled = !hasRemote;
       $("git-push").disabled = !hasRemote;
+    }
+
+    async function loadRemoteTags() {
+      if (!(currentInfo().remotes || []).length) {
+        state.remoteTags = {};
+        state.remoteTagsLoaded = true;
+        renderSidebar();
+        return;
+      }
+      const token = ++state.tagToken;
+      try {
+        const data = await get("/api/remote-tags", { repo });
+        if (token !== state.tagToken) return;
+        state.remoteTags = data.remotes || {};
+        state.remoteTagsLoaded = true;
+      } catch (error) {
+        if (token !== state.tagToken) return;
+        state.remoteTags = {};
+        state.remoteTagsLoaded = false;
+      }
+      renderSidebar();
     }
 
     async function refreshSidebar() {
@@ -355,6 +461,18 @@
       if (historyPane && historyPane.__focusRef) historyPane.__focusRef(item.sha, item.name);
     }
 
+    function selectRemoteTag(item) {
+      state.activeRef = "tag:" + item.name;
+      state.path = "";
+      setTab("history", { path: "", refresh: false });
+      renderSidebar();
+      if (item.sha && historyPane && historyPane.__focusRef) {
+        historyPane.__focusRef(item.sha, item.name);
+      } else {
+        window.GitWeb.toast(`远程标签 ${item.name} 指向的提交还没抓到本地`, "err");
+      }
+    }
+
     function openStash(ref) {
       state.selectedStash = ref;
       setTab("stash", { refresh: false });
@@ -449,6 +567,7 @@
           await window.GitWeb.refreshRepo();
           await refreshSidebar();
           if (historyPane && historyPane.__refresh) historyPane.__refresh();
+          loadRemoteTags();
         },
       });
     }
@@ -460,6 +579,7 @@
       if (historyPane && historyPane.__refresh) historyPane.__refresh();
       if (stashPane && stashPane.__refresh) stashPane.__refresh();
       if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
+      loadRemoteTags();
     }
 
     async function refreshAll() {
@@ -513,21 +633,199 @@
       window.GitWeb.toast("已删除分支 " + name);
     }
 
+    function tagRemoteMap(name) {
+      const out = {};
+      for (const [remote, data] of Object.entries(state.remoteTags || {})) {
+        const entry = data && data.tags && data.tags[name];
+        if (entry) out[remote] = entry;
+      }
+      return out;
+    }
+
+    function dialogCheck(text, checked, value) {
+      const row = document.createElement("label");
+      row.className = "dialog-check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.checked = !!checked;
+      input.value = value;
+      const span = document.createElement("span");
+      span.textContent = text;
+      row.append(input, span);
+      return { row, input };
+    }
+
+    async function showTagDetail(name) {
+      try {
+        const data = await get("/api/tag-detail", { repo, name });
+        const body = document.createElement("div");
+        body.className = "tag-detail";
+        if (data.annotated) {
+          const message = document.createElement("div");
+          message.className = "tag-detail-msg";
+          message.textContent = data.message || "（空说明）";
+          body.appendChild(message);
+          if (data.tagger || data.date) {
+            const meta = document.createElement("div");
+            meta.className = "dialog-note";
+            const when = data.date ? data.date.replace("T", " ").slice(0, 16) : "";
+            meta.textContent = [data.tagger, when].filter(Boolean).join(" · ");
+            body.appendChild(meta);
+          }
+        } else {
+          const note = document.createElement("div");
+          note.className = "dialog-note";
+          note.textContent = "这是轻量标签：只是一个指向提交的名字，没有说明。需要备注时请新建附注标签。";
+          body.appendChild(note);
+        }
+        await window.GitWeb.dialog({
+          title: `标签 ${name}`,
+          body,
+          actions: [{ label: "关闭", value: null }],
+        });
+      } catch (e) {
+        window.GitWeb.toast("读取标签说明失败：" + e.message, "err");
+      }
+    }
+
     async function deleteTag(name) {
-      if (!(await window.GitWeb.confirm(
-        "删除标签",
-        `删除本地标签 ${name}？\n\n只删除本地标签，不会删除远程标签。`,
-        { okLabel: "删除", danger: true },
-      ))) return;
+      if (!state.remoteTagsLoaded) await loadRemoteTags();
+      const remotes = Object.keys(tagRemoteMap(name)).sort();
+      const body = document.createElement("div");
+      body.className = "dialog-fields";
+      const head = document.createElement("p");
+      head.className = "dialog-text";
+      head.textContent = `删除本地标签 ${name}？`;
+      body.appendChild(head);
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      note.textContent = "只删除标签引用，不删除提交。远程也有这个标签时，可在下面选择一起删除。";
+      body.appendChild(note);
+      const checks = [];
+      for (const remote of remotes) {
+        const { row, input } = dialogCheck(`同时删除 ${remote} 上的标签`, false, remote);
+        body.appendChild(row);
+        checks.push(input);
+      }
+      if (remotes.length) {
+        const warn = document.createElement("div");
+        warn.className = "dialog-note";
+        warn.textContent = "勾选后会执行远程删除，其他协作者也会受影响。";
+        body.appendChild(warn);
+      }
+      const result = await window.GitWeb.dialog({
+        title: "删除标签",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "删除",
+            kind: "danger",
+            getValue: () => ({
+              remotes: checks.filter((c) => c.checked).map((c) => c.value),
+            }),
+          },
+        ],
+      });
+      if (!result) return;
       try {
         await post("/api/tag-delete", { repo, name });
       } catch (e) {
         window.GitWeb.toast("删除失败：" + e.message, "err");
         return;
       }
+      const failures = [];
+      for (const remote of result.remotes) {
+        try {
+          await post("/api/remote-tag-delete", { repo, remote, name });
+        } catch (e) {
+          failures.push(`${remote}：${e.message}`);
+        }
+      }
       if (state.activeRef === "tag:" + name) state.activeRef = "";
       await refreshViews();
-      window.GitWeb.toast("已删除标签 " + name);
+      if (failures.length) {
+        window.GitWeb.toast(`本地已删除；远程删除失败：${failures.join("；")}`, "err");
+      } else if (result.remotes.length) {
+        window.GitWeb.toast(`已删除本地和远程标签 ${name}`);
+      } else {
+        window.GitWeb.toast("已删除标签 " + name);
+      }
+    }
+
+    async function deleteRemoteTagDialog(name, remotes) {
+      const list = (remotes || []).filter(Boolean).sort();
+      if (!list.length) return;
+      const body = document.createElement("div");
+      body.className = "dialog-fields";
+      const head = document.createElement("p");
+      head.className = "dialog-text";
+      head.textContent = `删除远程标签 ${name}？`;
+      body.appendChild(head);
+      const checks = [];
+      for (const remote of list) {
+        const { row, input } = dialogCheck(`从 ${remote} 删除`, true, remote);
+        body.appendChild(row);
+        checks.push(input);
+      }
+      const error = document.createElement("div");
+      error.className = "dialog-note push-error";
+      error.hidden = true;
+      body.appendChild(error);
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      note.textContent = "远程标签删除后，其他协作者也会受影响。";
+      body.appendChild(note);
+      const result = await window.GitWeb.dialog({
+        title: "删除远程标签",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "删除",
+            kind: "danger",
+            getValue: () => {
+              const selected = checks.filter((c) => c.checked).map((c) => c.value);
+              if (!selected.length) {
+                error.textContent = "至少选择一个远程";
+                error.hidden = false;
+                return undefined;
+              }
+              return { remotes: selected };
+            },
+          },
+        ],
+      });
+      if (!result) return;
+      const failures = [];
+      for (const remote of result.remotes) {
+        try {
+          await post("/api/remote-tag-delete", { repo, remote, name });
+        } catch (e) {
+          failures.push(`${remote}：${e.message}`);
+        }
+      }
+      await refreshViews();
+      if (failures.length) {
+        window.GitWeb.toast(`远程标签删除失败：${failures.join("；")}`, "err");
+      } else {
+        window.GitWeb.toast(`已删除远程标签 ${name}`);
+      }
+    }
+
+    function fetchTag(remote, name) {
+      window.GitWeb.runTaskDialog({
+        title: "抓取标签",
+        message: `从 ${remote} 抓取标签 ${name} 到本地？`,
+        confirmLabel: "抓取",
+        runningText: `正在从 ${remote} 抓取标签 ${name}…`,
+        runningLabel: "抓取中…",
+        task: () => post("/api/tag-fetch", { repo, remote, name }),
+        successToast: `已抓取 ${remote}/${name}`,
+        failTitle: "抓取标签失败",
+        failMessage: `没有从 ${remote} 抓到标签 ${name}。`,
+        onSuccess: refreshViews,
+      });
     }
 
     async function deleteRemoteBranch(remote, branch) {
@@ -621,10 +919,14 @@
 
       const note = document.createElement("div");
       note.className = "dialog-note";
+      const tagNote = document.createElement("div");
+      tagNote.className = "dialog-note";
+      tagNote.textContent = "只推送这个分支，不会推送本地标签。";
       const error = document.createElement("div");
       error.className = "dialog-note push-error";
       error.hidden = true;
-      body.append(remoteField, destField, newField, note, error);
+      if (remotes.length > 1) body.appendChild(remoteField);
+      body.append(destField, newField, note, tagNote, error);
 
       const isNew = () => destSelect.value === "__new__";
       const targetBranch = () => (isNew() ? newInput.value.trim() : destSelect.value);
@@ -866,6 +1168,7 @@
       // stash list arrives after refreshSidebar; refreshSidebar selects the first.
     }
     refreshSidebar();
+    loadRemoteTags();
   }
 
   window.GitManage = { mount, refresh: (root) => root?.__refresh?.(), setTab: (root, tab, path) => root?.__setTab?.(tab, path) };

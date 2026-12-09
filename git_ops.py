@@ -1412,7 +1412,7 @@ def refs(repo: Path) -> dict:
     try:
         raw = run_git_text(repo, [
             "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)%00%(*objectname)",
+            "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)%00%(*objectname)%00%(objecttype)%00%(contents:subject)",
             "refs/heads", "refs/remotes", "refs/tags",
         ])
     except ApiError:
@@ -1425,11 +1425,19 @@ def refs(repo: Path) -> dict:
             continue
         ref, sha, head, upstream, track = parts[:5]
         peeled = parts[5] if len(parts) > 5 else ""
+        objecttype = parts[6] if len(parts) > 6 else ""
+        subject = parts[7] if len(parts) > 7 else ""
         if head.strip() == "*":
             current = ref.replace("refs/heads/", "")
+        annotated = ref.startswith("refs/tags/") and objecttype == "tag"
         if ref.startswith("refs/tags/") and peeled:
             sha = peeled
-        item = {"name": ref, "sha": sha, "upstream": upstream, "track": track}
+        item = {
+            "name": ref, "sha": sha, "object_sha": parts[1],
+            "upstream": upstream, "track": track,
+            "annotated": annotated,
+            "message": subject.strip() if annotated else "",
+        }
         ahead = re.search(r"ahead (\d+)", track or "")
         behind = re.search(r"behind (\d+)", track or "")
         item["ahead"] = int(ahead.group(1)) if ahead else 0
@@ -1497,15 +1505,20 @@ def create_branch(repo: Path, name: str | None, at: str | None = None) -> dict:
     return {"branch": name}
 
 
-def create_tag(repo: Path, name: str | None, commit: str | None = None) -> dict:
+def create_tag(repo: Path, name: str | None, commit: str | None = None,
+               message: str | None = None) -> dict:
     if not name or not name.strip():
         raise ApiError(400, "tag_required", "缺少标签名")
     tag = name.strip()
-    cmd = ["tag", tag]
+    note = (message or "").strip()
+    if note:
+        cmd = ["tag", "-a", tag, "-m", note]
+    else:
+        cmd = ["tag", tag]
     if commit:
         cmd.append(commit)
     run_git_text(repo, cmd)
-    return {"tag": tag}
+    return {"tag": tag, "annotated": bool(note)}
 
 
 def _validate_branch_name(repo: Path, name: str | None, what: str = "分支名") -> str:
@@ -1526,6 +1539,19 @@ def _current_branch_or_empty(repo: Path) -> str:
         return run_git_text(repo, ["symbolic-ref", "--short", "-q", "HEAD"]).strip()
     except ApiError:
         return ""
+
+
+def _validate_tag_name(repo: Path, name: str | None) -> str:
+    name = str(name or "").strip()
+    if not name:
+        raise ApiError(400, "tag_required", "缺少标签名")
+    if name.startswith("-"):
+        raise ApiError(400, "invalid_tag", f"标签名不合法：{name}")
+    try:
+        run_git_text(repo, ["check-ref-format", f"refs/tags/{name}"])
+    except ApiError as exc:
+        raise ApiError(400, "invalid_tag", f"标签名不合法：{name}") from exc
+    return name
 
 
 def _branch_upstream_parts(repo: Path, branch: str) -> tuple[str, str]:
@@ -1560,21 +1586,93 @@ def delete_branch(repo: Path, name: str | None, force: bool = False) -> dict:
 
 
 def delete_tag(repo: Path, name: str | None) -> dict:
-    name = str(name or "").strip()
-    if not name:
-        raise ApiError(400, "tag_required", "缺少标签名")
-    if name.startswith("-"):
-        raise ApiError(400, "invalid_tag", f"标签名不合法：{name}")
-    try:
-        run_git_text(repo, ["check-ref-format", f"refs/tags/{name}"])
-    except ApiError as exc:
-        raise ApiError(400, "invalid_tag", f"标签名不合法：{name}") from exc
+    name = _validate_tag_name(repo, name)
     try:
         run_git_text(repo, ["rev-parse", "--verify", "--quiet", f"refs/tags/{name}"])
     except ApiError as exc:
         raise ApiError(404, "tag_not_found", f"标签不存在：{name}") from exc
     run_git_text(repo, ["tag", "-d", name])
     return {"name": name}
+
+
+def tag_detail(repo: Path, name: str | None) -> dict:
+    name = _validate_tag_name(repo, name)
+    try:
+        raw = run_git_text(repo, [
+            "for-each-ref",
+            "--format=%(objecttype)%00%(contents)%00%(taggername)%00%(taggerdate:iso-strict)",
+            f"refs/tags/{name}",
+        ])
+    except ApiError as exc:
+        raise ApiError(404, "tag_not_found", f"标签不存在：{name}") from exc
+    if not raw.strip():
+        raise ApiError(404, "tag_not_found", f"标签不存在：{name}")
+    parts = raw.split("\0", 3)
+    objecttype = parts[0].strip() if parts else ""
+    annotated = objecttype == "tag"
+    message = parts[1].rstrip("\r\n") if annotated and len(parts) > 1 else ""
+    tagger = parts[2].strip() if annotated and len(parts) > 2 else ""
+    date = parts[3].strip() if annotated and len(parts) > 3 else ""
+    return {
+        "name": name, "annotated": annotated, "message": message,
+        "tagger": tagger, "date": date,
+    }
+
+
+def _remote_names(repo: Path) -> list[str]:
+    try:
+        return [x.strip() for x in run_git_text(repo, ["remote"]).splitlines() if x.strip()]
+    except ApiError:
+        return []
+
+
+def remote_tags(repo: Path) -> dict:
+    out = {}
+    for remote in _remote_names(repo):
+        try:
+            raw = run_git_text(repo, ["ls-remote", "--tags", remote], timeout=20)
+            tags = {}
+            for line in raw.splitlines():
+                if "\t" not in line:
+                    continue
+                sha, ref = line.split("\t", 1)
+                if not ref.startswith("refs/tags/"):
+                    continue
+                name = ref[len("refs/tags/"):]
+                peeled = name.endswith("^{}")
+                if peeled:
+                    name = name[:-3]
+                item = tags.setdefault(name, {})
+                if peeled:
+                    item["commit"] = sha
+                else:
+                    item["sha"] = sha
+            out[remote] = {"tags": tags}
+        except ApiError as exc:
+            out[remote] = {"tags": {}, "error": exc.message}
+    return {"remotes": out}
+
+
+def fetch_tag(repo: Path, remote: str | None, name: str | None) -> dict:
+    remote = str(remote or "").strip()
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    name = _validate_tag_name(repo, name)
+    out = run_git_text(
+        repo, ["fetch", remote, f"refs/tags/{name}:refs/tags/{name}"], timeout=30,
+    )
+    return {"remote": remote, "name": name, "output": out.strip()}
+
+
+def delete_remote_tag(repo: Path, remote: str | None, name: str | None) -> dict:
+    remote = str(remote or "").strip()
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    name = _validate_tag_name(repo, name)
+    out = run_git_text(
+        repo, ["push", remote, "--delete", f"refs/tags/{name}"], timeout=30,
+    )
+    return {"remote": remote, "name": name, "output": out.strip()}
 
 
 def delete_remote_branch(repo: Path, remote: str | None, branch: str | None) -> dict:
