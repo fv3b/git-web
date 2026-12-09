@@ -67,6 +67,33 @@ def _split_path(path: str) -> tuple[str, dict]:
     return parsed.path, parse_qs(parsed.query, keep_blank_values=True)
 
 
+def _request_allowed(handler: BaseHTTPRequestHandler) -> bool:
+    """Reject cross-site calls and DNS-rebinding hosts.
+
+    The API can read and modify arbitrary local repositories, so a random web
+    page must not be able to POST to 127.0.0.1:8777 just because the server is
+    running.  Same-origin requests from the workbench (or a localhost browser
+    tab) carry a matching Origin; command-line clients usually send no Origin.
+    """
+    port = handler.server.server_port
+    host = (handler.headers.get("Host") or "").strip().lower()
+    if host and host not in {
+        f"127.0.0.1:{port}",
+        f"localhost:{port}",
+        f"[::1]:{port}",
+    }:
+        return False
+    origin = handler.headers.get("Origin")
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    if parsed.scheme != "http":
+        return False
+    if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return parsed.port == port
+
+
 def _read_body(handler: BaseHTTPRequestHandler) -> dict:
     length = int(handler.headers.get("Content-Length") or 0)
     if length <= 0:
@@ -344,7 +371,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
@@ -404,6 +430,9 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        if not _request_allowed(self):
+            self._send_json(403, {"ok": False, "code": "forbidden", "error": "拒绝跨站访问"})
+            return
         path, query = _split_path(self.path)
         try:
             if path == "/api/blob":
@@ -423,6 +452,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "code": "internal", "error": "服务内部错误"})
 
     def do_POST(self):
+        if not _request_allowed(self):
+            self._send_json(403, {"ok": False, "code": "forbidden", "error": "拒绝跨站访问"})
+            return
         path, query = _split_path(self.path)
         try:
             if not path.startswith("/api/"):

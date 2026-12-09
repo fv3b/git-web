@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
@@ -46,6 +49,29 @@ class ServerTests(unittest.TestCase):
                 self.assertGreater(srv.server_port, 0)
             finally:
                 srv.server_close()
+
+    def request_with_headers(self, path: str, headers: dict):
+        req = urllib.request.Request(self.srv.base + path, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    def test_cross_origin_api_call_is_rejected(self):
+        status, data = self.request_with_headers(
+            "/api/health", {"Origin": "https://evil.example"}
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(data["code"], "forbidden")
+
+    def test_same_origin_api_call_is_allowed(self):
+        port = self.srv.httpd.server_address[1]
+        status, data = self.request_with_headers(
+            "/api/health", {"Origin": f"http://127.0.0.1:{port}"}
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
 
     def test_repo(self):
         status, data = self.srv.request(f"/api/repo?repo={self.q(self.repo)}")
