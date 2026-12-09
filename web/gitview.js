@@ -34,6 +34,8 @@
       activeRef: "",
       remoteTags: {},
       remoteTagsLoaded: false,
+      remoteTagsLoading: false,
+      remoteTagsError: "",
       tagToken: 0,
       tagMode: readTagMode(),
       panes: {},
@@ -361,11 +363,27 @@
           || a.name.localeCompare(b.name));
       }
       const localRows = refs.tags || [];
-      if (!localRows.length && !remoteRows.length) {
+      const showTagStatus = state.tagMode !== "local"
+        && (state.remoteTagsLoading || !!state.remoteTagsError);
+      if (!localRows.length && !remoteRows.length && !showTagStatus) {
         tags.innerHTML = `<div class="hint pad-sm">${tagLocalOnly ? "没有本地标签" : "没有标签"}</div>`;
       }
       for (const t of localRows) tags.appendChild(refRow("tag", t));
       for (const item of remoteRows) tags.appendChild(refRow("tag", item));
+      if (showTagStatus) {
+        const status = document.createElement("div");
+        status.className = "tag-loading" + (state.remoteTagsError ? " tag-loading-error" : "");
+        if (state.remoteTagsLoading) {
+          const spinner = document.createElement("span");
+          spinner.className = "task-spinner tag-spinner";
+          status.appendChild(spinner);
+        }
+        const text = document.createElement("span");
+        text.textContent = state.remoteTagsLoading ? "正在加载远程标签…" : "远程标签加载失败";
+        if (state.remoteTagsError) status.title = state.remoteTagsError;
+        status.appendChild(text);
+        tags.appendChild(status);
+      }
       if (!refs.remote.length) remotes.innerHTML = `<div class="hint pad-sm">没有远程</div>`;
       for (const r of refs.remote) remotes.appendChild(refRow("remote", r));
       renderStashes();
@@ -379,21 +397,35 @@
       if (!(currentInfo().remotes || []).length) {
         state.remoteTags = {};
         state.remoteTagsLoaded = true;
+        state.remoteTagsLoading = false;
+        state.remoteTagsError = "";
         renderSidebar();
         return;
       }
       const token = ++state.tagToken;
+      state.remoteTagsLoading = true;
+      state.remoteTagsError = "";
+      renderSidebar();
       try {
         const data = await get("/api/remote-tags", { repo });
         if (token !== state.tagToken) return;
-        state.remoteTags = data.remotes || {};
+        const remotesData = data.remotes || {};
+        state.remoteTags = remotesData;
         state.remoteTagsLoaded = true;
+        state.remoteTagsError = Object.entries(remotesData)
+          .filter(([, value]) => value && value.error)
+          .map(([name, value]) => `${name}：${value.error}`)
+          .join("；");
       } catch (error) {
         if (token !== state.tagToken) return;
-        state.remoteTags = {};
         state.remoteTagsLoaded = false;
+        state.remoteTagsError = error.message || "加载失败";
+      } finally {
+        if (token === state.tagToken) {
+          state.remoteTagsLoading = false;
+          renderSidebar();
+        }
       }
-      renderSidebar();
     }
 
     async function afterTagSync(result) {
