@@ -239,6 +239,22 @@ class ServerTests(unittest.TestCase):
         status, data = self.srv.request(f"/api/remote-tags?repo={self.q(self.repo)}")
         self.assertNotIn("v-api", data["remotes"]["origin"]["tags"])
 
+        status, data = self.srv.request(
+            "/api/tag-edit",
+            method="POST",
+            body={
+                "repo": str(self.repo), "name": "v-api",
+                "new_name": "v-api-edited", "message": "edited note",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["name"], "v-api-edited")
+        status, data = self.srv.request(
+            f"/api/tag-detail?repo={self.q(self.repo)}&name=v-api-edited",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["message"], "edited note")
+
         head = git(self.repo, "rev-parse", "HEAD").strip()
         status, data = self.srv.request(
             f"/api/remotes-with-commit?repo={self.q(self.repo)}&commit={head}",

@@ -156,7 +156,9 @@
 
   /* One dialog for actions that need a visible loading phase: optional
      confirm -> spinner + progress -> auto-close on success, or keep the
-     dialog open with the real error on failure. */
+     dialog open with the real error on failure.
+     Remote operations MUST use this dialog (or an equivalent loading modal):
+     success closes automatically; failure stays open with git stderr. */
   function runTaskDialog(opts) {
     const o = opts || {};
     const body = document.createElement("div");

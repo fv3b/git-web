@@ -1566,6 +1566,41 @@ def _branch_upstream_parts(repo: Path, branch: str) -> tuple[str, str]:
     return "", ""
 
 
+def edit_tag(repo: Path, name: str | None, new_name: str | None,
+             message: str | None = None) -> dict:
+    name = _validate_tag_name(repo, name)
+    target = _validate_tag_name(repo, new_name or name)
+    try:
+        commit = run_git_text(
+            repo, ["rev-parse", "--verify", f"refs/tags/{name}^{{commit}}"],
+        ).strip()
+    except ApiError as exc:
+        raise ApiError(404, "tag_not_found", f"标签不存在：{name}") from exc
+    note = (message or "").strip()
+    if target != name:
+        try:
+            run_git_text(repo, ["rev-parse", "--verify", "--quiet", f"refs/tags/{target}"])
+        except ApiError:
+            pass
+        else:
+            raise ApiError(409, "tag_exists", f"标签已存在：{target}")
+        cmd = ["tag", "-a", target, "-m", note, commit] if note else ["tag", target, commit]
+        run_git_text(repo, cmd)
+        try:
+            run_git_text(repo, ["tag", "-d", name])
+        except ApiError:
+            try:
+                run_git_text(repo, ["tag", "-d", target])
+            except ApiError:
+                pass
+            raise
+    else:
+        cmd = (["tag", "-f", "-a", name, "-m", note, commit] if note
+               else ["tag", "-f", name, commit])
+        run_git_text(repo, cmd)
+    return {"old_name": name, "name": target, "annotated": bool(note)}
+
+
 def delete_branch(repo: Path, name: str | None, force: bool = False) -> dict:
     name = _validate_branch_name(repo, name)
     current = _current_branch_or_empty(repo)

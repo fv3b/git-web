@@ -257,6 +257,9 @@
         } else if (kind === "tag") {
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           items.push({ label: "查看标签说明…", run: () => showTagDetail(item.name) });
+          if (state.tagMode !== "sync") {
+            items.push({ label: "编辑标签…", run: () => editTag(item) });
+          }
           items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
           if (state.tagMode !== "sync") {
             items.push({ label: "推送到远程…", run: () => pushTag(item.name) });
@@ -868,6 +871,77 @@
       }
     }
 
+    async function editTag(item) {
+      let detail;
+      try {
+        detail = await get("/api/tag-detail", { repo, name: item.name });
+      } catch (e) {
+        window.GitWeb.toast("读取标签失败：" + e.message, "err");
+        return;
+      }
+      const body = document.createElement("div");
+      body.className = "dialog-fields";
+      const nameField = document.createElement("label");
+      nameField.className = "dialog-field";
+      const nameLabel = document.createElement("span");
+      nameLabel.textContent = "标签名";
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.value = item.name;
+      nameField.append(nameLabel, nameInput);
+      const msgField = document.createElement("label");
+      msgField.className = "dialog-field";
+      const msgLabel = document.createElement("span");
+      msgLabel.textContent = "说明（可选）";
+      const msgInput = document.createElement("textarea");
+      msgInput.rows = 5;
+      msgInput.value = detail.message || "";
+      msgField.append(msgLabel, msgInput);
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      note.textContent = "只修改本地标签，远程标签不变。清空说明会变成轻量标签。";
+      const error = document.createElement("div");
+      error.className = "dialog-note push-error";
+      error.hidden = true;
+      body.append(nameField, msgField, note, error);
+      const result = await window.GitWeb.dialog({
+        title: "编辑标签",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "保存",
+            kind: "primary",
+            getValue: () => {
+              const name = nameInput.value.trim();
+              if (!name) {
+                error.textContent = "请输入标签名";
+                error.hidden = false;
+                nameInput.focus();
+                return undefined;
+              }
+              return { name, message: msgInput.value.trim() };
+            },
+          },
+        ],
+      });
+      if (!result) return;
+      if (result.name === item.name && result.message === (detail.message || "")) return;
+      try {
+        await post("/api/tag-edit", {
+          repo, name: item.name, new_name: result.name, message: result.message,
+        });
+      } catch (e) {
+        window.GitWeb.toast("修改标签失败：" + e.message, "err");
+        return;
+      }
+      if (state.activeRef === "tag:" + item.name) state.activeRef = "";
+      await refreshViews();
+      window.GitWeb.toast(result.name === item.name
+        ? `已更新标签 ${result.name}`
+        : `已重命名标签 ${item.name} → ${result.name}`);
+    }
+
     async function deleteTagDialog(name, local, remoteNames) {
       if (state.tagMode === "sync") {
         if (local && !state.remoteTagsLoaded) await loadRemoteTags();
@@ -964,43 +1038,71 @@
       });
       if (!result) return;
 
-      let localDeleted = false;
-      if (result.mode === "local" || result.mode === "both") {
+      const clearActive = () => {
+        if (state.activeRef === "tag:" + name && result.mode !== "remote") {
+          state.activeRef = "";
+        }
+        for (const remote of result.remotes || []) {
+          if (state.activeRef === `rtag:${remote}/${name}`) state.activeRef = "";
+        }
+      };
+
+      if (result.mode === "local") {
         try {
           await post("/api/tag-delete", { repo, name });
-          localDeleted = true;
         } catch (e) {
           window.GitWeb.toast("删除本地标签失败：" + e.message, "err");
           return;
         }
-      }
-      const failures = [];
-      if (result.mode === "remote" || result.mode === "both") {
-        for (const remote of result.remotes) {
-          try {
-            await post("/api/remote-tag-delete", { repo, remote, name });
-          } catch (e) {
-            failures.push(`${remote}：${e.message}`);
-          }
-        }
-      }
-      if (state.activeRef === "tag:" + name && (localDeleted || !hasLocal)) {
-        state.activeRef = "";
-      }
-      for (const remote of result.remotes || []) {
-        if (state.activeRef === `rtag:${remote}/${name}`) state.activeRef = "";
-      }
-      await refreshViews();
-      if (failures.length) {
-        const prefix = localDeleted ? "本地已删除；" : "";
-        window.GitWeb.toast(`${prefix}远程删除失败：${failures.join("；")}`, "err");
-      } else if (result.mode === "remote") {
-        window.GitWeb.toast(`已删除远程标签 ${name}`);
-      } else if (result.mode === "both") {
-        window.GitWeb.toast(`已删除本地和远程标签 ${name}`);
-      } else {
+        clearActive();
+        await refreshViews();
         window.GitWeb.toast(`已删除本地标签 ${name}`);
+        return;
       }
+
+      window.GitWeb.runTaskDialog({
+        title: "删除标签",
+        message: `删除标签「${name}」…`,
+        runningText: "正在删除远程标签…",
+        runningLabel: "删除中…",
+        task: async ({ progress }) => {
+          const failures = [];
+          for (const remote of result.remotes) {
+            progress(`正在删除 ${remote}…`);
+            try {
+              await post("/api/remote-tag-delete", { repo, remote, name });
+            } catch (e) {
+              failures.push(`${remote}：${e.message}`);
+            }
+          }
+          if (failures.length) {
+            const error = new Error(failures.join("；"));
+            error.phase = "remote";
+            throw error;
+          }
+          if (result.mode === "both") {
+            try {
+              await post("/api/tag-delete", { repo, name });
+            } catch (e) {
+              e.phase = "local";
+              throw e;
+            }
+          }
+        },
+        successToast: result.mode === "both"
+          ? `已删除本地和远程标签 ${name}`
+          : `已删除远程标签 ${name}`,
+        failTitle: (e) => e.phase === "local" ? "本地标签删除失败" : "远程标签删除失败",
+        failMessage: (e) => e.phase === "local"
+          ? "远程标签已删除，但本地标签没有删除。"
+          : (result.mode === "both"
+            ? "远程标签没有全部删除，本地标签保持不变。"
+            : "远程标签没有全部删除。"),
+        onSuccess: async () => {
+          clearActive();
+          await refreshViews();
+        },
+      });
     }
 
     function pushTagTo(remotes, name) {
@@ -1119,21 +1221,22 @@
       });
     }
 
-    async function deleteRemoteBranch(remote, branch) {
-      if (!(await window.GitWeb.confirm(
-        "删除远程分支",
-        `从 ${remote} 删除分支 ${branch}？\n\n这会改动远程仓库，其他协作者也会受影响。`,
-        { okLabel: "删除", danger: true },
-      ))) return;
-      try {
-        await post("/api/remote-branch-delete", { repo, remote, branch });
-      } catch (e) {
-        window.GitWeb.toast("删除失败：" + e.message, "err");
-        return;
-      }
-      if (state.activeRef === "remote:" + remote + "/" + branch) state.activeRef = "";
-      await refreshViews();
-      window.GitWeb.toast(`已删除 ${remote}/${branch}`);
+    function deleteRemoteBranch(remote, branch) {
+      window.GitWeb.runTaskDialog({
+        title: "删除远程分支",
+        message: `从 ${remote} 删除分支 ${branch}？\n\n这会改动远程仓库，其他协作者也会受影响。`,
+        confirmLabel: "删除",
+        runningText: `正在从 ${remote} 删除分支 ${branch}…`,
+        runningLabel: "删除中…",
+        task: () => post("/api/remote-branch-delete", { repo, remote, branch }),
+        successToast: `已删除 ${remote}/${branch}`,
+        failTitle: "删除远程分支失败",
+        failMessage: `没有删除 ${remote}/${branch}，远程状态没有改变。`,
+        onSuccess: async () => {
+          if (state.activeRef === "remote:" + remote + "/" + branch) state.activeRef = "";
+          await refreshViews();
+        },
+      });
     }
 
     function pullAction() {

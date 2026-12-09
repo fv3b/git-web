@@ -236,6 +236,35 @@ class HistoryOpsTests(unittest.TestCase):
             git_ops.create_branch(repo, "feature", head)
             self.assertIn("feature", [b["name"] for b in git_ops.branches(repo)["local"]])
 
+    def test_edit_local_tag_name_and_message(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            head = git(repo, "rev-parse", "HEAD").strip()
+            git_ops.create_tag(repo, "v-edit", head, "old note")
+            git_ops.edit_tag(repo, "v-edit", None, "new note")
+            detail = git_ops.tag_detail(repo, "v-edit")
+            self.assertTrue(detail["annotated"])
+            self.assertEqual(detail["message"], "new note")
+
+            git(repo, "tag", "v-light")
+            git_ops.edit_tag(repo, "v-light", None, "light rewritten")
+            light = git_ops.tag_detail(repo, "v-light")
+            self.assertTrue(light["annotated"])
+            self.assertEqual(light["message"], "light rewritten")
+
+            git_ops.edit_tag(repo, "v-edit", "v-renamed", "new note")
+            self.assertNotIn("v-edit", git(repo, "tag"))
+            renamed = git_ops.tag_detail(repo, "v-renamed")
+            self.assertEqual(renamed["message"], "new note")
+            self.assertEqual(
+                git(repo, "rev-parse", "refs/tags/v-renamed^{commit}").strip(), head,
+            )
+
+            git(repo, "tag", "v-taken")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.edit_tag(repo, "v-renamed", "v-taken", "x")
+            self.assertEqual(ctx.exception.code, "tag_exists")
+
     def test_push_to_existing_and_new_remote_branch(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

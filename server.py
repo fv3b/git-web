@@ -265,6 +265,11 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.create_tag(
             repo, data.get("name"), data.get("commit"), data.get("message"),
         )}
+    if path == "/api/tag-edit" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.edit_tag(
+            repo, data.get("name"), data.get("new_name"), data.get("message"),
+        )}
     if path == "/api/log" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.log(
