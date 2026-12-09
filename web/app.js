@@ -416,6 +416,11 @@
       : "先在应用里打开一个仓库，点「链」就能复制实际链接；也可以按下面的格式自己拼。每个链接都会新开一个窗口。";
     body.appendChild(intro);
 
+    const where = document.createElement("p");
+    where.className = "hint";
+    where.textContent = "复制后粘到浏览器地址栏、文档、快捷指令或脚本里；装了应用就会新开窗口。";
+    body.appendChild(where);
+
     const note = document.createElement("p");
     note.className = "hint";
     note.textContent = "链接里的路径要 URL 编码：/ 写成 %2F，空格写成 %20。应用里复制的链接已经处理好了。";
