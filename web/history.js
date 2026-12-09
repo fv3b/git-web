@@ -12,7 +12,7 @@
   const COL_MIN = { graph: 40, desc: 220, stat: 80, date: 90, author: 60, hash: 60 };
   const COL_MAX = { stat: 220, date: 300, author: 300, hash: 160 };
   const DEFAULT_COLS = {
-    graph: 0, stat: 110, date: 150, author: 110, hash: 88,
+    graph: 0, stat: 110, date: 150, author: 90, hash: 88,
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
     statFiles: true,
@@ -223,14 +223,15 @@
       }
     }
 
-    function statText(c) {
+    function statHtml(c) {
       const showFiles = state.cols.statFiles !== false;
       const showLines = state.cols.statLines !== false;
       if (!c || !c.files_changed) return "—";
-      const bits = [];
-      if (showFiles) bits.push(`${c.files_changed} 文件`);
-      if (showLines) bits.push(`+${c.additions || 0} −${c.deletions || 0}`);
-      return bits.length ? bits.join(" · ") : "—";
+      const parts = [];
+      if (showFiles) parts.push(`<span class="stat-line">${c.files_changed} 文件</span>`);
+      if (showLines) parts.push(`<span class="stat-line">+${c.additions || 0} −${c.deletions || 0}</span>`);
+      if (!parts.length) return "—";
+      return `<span class="stat-lines${parts.length > 1 ? " multi" : ""}">${parts.join("")}</span>`;
     }
 
     function statTitle(c) {
@@ -254,7 +255,7 @@
         }
         if (key === "stat") {
           const showFiles = state.cols.statFiles !== false;
-          return `<div class="col-stat" title="未提交改动，行数未统计">${showFiles && state.dirtyCount ? `${state.dirtyCount} 文件` : "—"}</div>`;
+          return `<div class="col-stat" title="未提交改动，行数未统计">${showFiles && state.dirtyCount ? `<span class="stat-line">${state.dirtyCount} 文件</span>` : "—"}</div>`;
         }
         if (key === "date") return `<div class="col-date">当前</div>`;
         if (key === "author") return `<div class="col-author">工作副本</div>`;
@@ -268,7 +269,7 @@
       if (!wrap) return;
       const lane = Math.max(32, state.laneW || 32);
       const available = wrap.clientWidth || 0;
-      const graph = Math.max(COL_MIN.graph, Number(state.cols.graph) || lane);
+      const graph = Math.max(COL_MIN.graph, Math.min(Number(state.cols.graph) || lane, lane));
       const widths = { graph };
       for (const key of OPTIONAL_COLS) {
         widths[key] = Math.max(
@@ -536,7 +537,7 @@
         const cells = visibleOrder(state.cols).map((key) => {
           if (key === "graph") return `<div class="col-graph"></div>`;
           if (key === "desc") return `<div class="col-desc">${refsHtml(c.refs)}<span class="subject">${esc(c.subject)}</span></div>`;
-          if (key === "stat") return `<div class="col-stat" title="${esc(statTitle(c))}">${esc(statText(c))}</div>`;
+          if (key === "stat") return `<div class="col-stat" title="${esc(statTitle(c))}">${statHtml(c)}</div>`;
           if (key === "date") return `<div class="col-date">${esc(fmtDate(c.date))}</div>`;
           if (key === "author") return `<div class="col-author" title="${esc(c.email)}">${esc(c.author)}</div>`;
           return `<div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>`;
