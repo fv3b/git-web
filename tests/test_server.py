@@ -205,7 +205,12 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["message"], "release note")
 
-        git(self.repo, "push", "-q", "origin", "--tags")
+        status, data = self.srv.request(
+            "/api/tag-push",
+            method="POST",
+            body={"repo": str(self.repo), "remote": "origin", "name": "v-api"},
+        )
+        self.assertEqual(status, 200)
         status, data = self.srv.request(f"/api/remote-tags?repo={self.q(self.repo)}")
         self.assertEqual(status, 200)
         self.assertIn("v-api", data["remotes"]["origin"]["tags"])

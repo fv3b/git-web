@@ -200,6 +200,7 @@
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           items.push({ label: "查看标签说明…", run: () => showTagDetail(item.name) });
           items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
+          items.push({ label: "推送到远程…", run: () => pushTag(item.name) });
           items.push(null, { label: "删除标签…", danger: true, run: () => deleteTag(item.name) });
           GitCtx.menu(e, items);
           return;
@@ -811,6 +812,107 @@
       } else {
         window.GitWeb.toast(`已删除远程标签 ${name}`);
       }
+    }
+
+    function pushTagTo(remotes, name) {
+      const list = (remotes || []).filter(Boolean);
+      if (!list.length) return;
+      const target = list.join("、");
+      window.GitWeb.runTaskDialog({
+        title: "推送标签",
+        message: `把标签 ${name} 推送到 ${target}？`,
+        confirmLabel: "推送",
+        runningText: `正在推送标签 ${name}…`,
+        runningLabel: "推送中…",
+        task: async ({ progress }) => {
+          const failures = [];
+          for (const remote of list) {
+            if (list.length > 1) progress(`正在推送到 ${remote}…`);
+            try {
+              await post("/api/tag-push", { repo, remote, name });
+            } catch (e) {
+              failures.push(`${remote}：${e.message}`);
+            }
+          }
+          loadRemoteTags();
+          if (failures.length) throw new Error(failures.join("；"));
+        },
+        successToast: `已推送标签 ${name}`,
+        failTitle: "推送标签失败",
+        failMessage: `标签 ${name} 没有推送到全部远程。`,
+        onSuccess: async () => {
+          await refreshSidebar();
+          loadRemoteTags();
+        },
+      });
+    }
+
+    async function pushTag(name) {
+      const remotes = (currentInfo().remotes || []).slice();
+      if (!remotes.length) {
+        window.GitWeb.toast("没有配置远程", "err");
+        return;
+      }
+      if (remotes.length === 1) {
+        pushTagTo(remotes, name);
+        return;
+      }
+      const known = tagRemoteMap(name);
+      const localTag = (state.refs && state.refs.tags || []).find((t) => t.name === name);
+      const localSha = localTag && localTag.object_sha;
+      const body = document.createElement("div");
+      body.className = "dialog-fields";
+      const head = document.createElement("p");
+      head.className = "dialog-text";
+      head.textContent = `把本地标签 ${name} 推送到哪些远程？`;
+      body.appendChild(head);
+      const checks = [];
+      const missing = remotes.filter((remote) => !known[remote]);
+      const preferred = remotes.includes("origin") ? "origin" : remotes[0];
+      const checked = new Set(missing.length ? missing : [preferred]);
+      for (const remote of remotes) {
+        const entry = known[remote];
+        let label = remote;
+        if (entry) {
+          const diverged = localSha && entry.sha && entry.sha !== localSha;
+          label += diverged ? "（已有，指向不同对象）" : "（已有）";
+        } else {
+          label += "（没有）";
+        }
+        const { row, input } = dialogCheck(label, checked.has(remote), remote);
+        body.appendChild(row);
+        checks.push(input);
+      }
+      const error = document.createElement("div");
+      error.className = "dialog-note push-error";
+      error.hidden = true;
+      body.appendChild(error);
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      note.textContent = "推送标签只发标签对象；既有的不同标签需要先删除远程标签。";
+      body.appendChild(note);
+      const result = await window.GitWeb.dialog({
+        title: "推送到远程",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "推送",
+            kind: "primary",
+            getValue: () => {
+              const selected = checks.filter((c) => c.checked).map((c) => c.value);
+              if (!selected.length) {
+                error.textContent = "至少选择一个远程";
+                error.hidden = false;
+                return undefined;
+              }
+              return { remotes: selected };
+            },
+          },
+        ],
+      });
+      if (!result) return;
+      pushTagTo(result.remotes, name);
     }
 
     function fetchTag(remote, name) {

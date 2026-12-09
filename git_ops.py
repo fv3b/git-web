@@ -1653,6 +1653,19 @@ def remote_tags(repo: Path) -> dict:
     return {"remotes": out}
 
 
+def push_tag(repo: Path, remote: str | None, name: str | None) -> dict:
+    remote = str(remote or "").strip()
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    name = _validate_tag_name(repo, name)
+    try:
+        run_git_text(repo, ["rev-parse", "--verify", "--quiet", f"refs/tags/{name}"])
+    except ApiError as exc:
+        raise ApiError(404, "tag_not_found", f"标签不存在：{name}") from exc
+    out = run_git_text(repo, ["push", remote, f"refs/tags/{name}"], timeout=30)
+    return {"remote": remote, "name": name, "output": out.strip()}
+
+
 def fetch_tag(repo: Path, remote: str | None, name: str | None) -> dict:
     remote = str(remote or "").strip()
     if not _remote_exists(repo, remote):

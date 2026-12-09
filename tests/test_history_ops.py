@@ -341,6 +341,15 @@ class HistoryOpsTests(unittest.TestCase):
             remote = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
             self.assertIn("v-note", remote)
 
+            git(repo, "tag", "v-push")
+            pushed = git_ops.push_tag(repo, "origin", "v-push")
+            self.assertEqual(pushed["name"], "v-push")
+            remote = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
+            self.assertIn("v-push", remote)
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.push_tag(repo, "origin", "v-missing")
+            self.assertEqual(ctx.exception.code, "tag_not_found")
+
             # Remote-only tag can be fetched back, then deleted from the remote.
             git(repo, "tag", "-d", "v-note")
             self.assertNotIn("v-note", [t["name"] for t in git_ops.refs(repo)["tags"]])

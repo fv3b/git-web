@@ -221,6 +221,11 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/remote-tags" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.remote_tags(repo)}
+    if path == "/api/tag-push" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.push_tag(
+            repo, data.get("remote"), data.get("name"),
+        )}
     if path == "/api/tag-fetch" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.fetch_tag(
