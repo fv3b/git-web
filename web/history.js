@@ -12,10 +12,11 @@
   const COL_MIN = { graph: 40, desc: 220, stat: 64, date: 90, author: 60, hash: 60 };
   const COL_MAX = { stat: 160, date: 300, author: 300, hash: 160 };
   const DEFAULT_COLS = {
-    graph: 0, stat: 80, date: 150, author: 80, hash: 88,
+    graph: 0, stat: 80, date: 140, author: 80, hash: 88,
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
     statMode: "lines",
+    authorMode: "name",
   };
 
   function defaultColumnState() {
@@ -59,6 +60,9 @@
       if (statMode !== "files" && statMode !== "lines") {
         statMode = saved.statFiles === true && saved.statLines === false ? "files" : "lines";
       }
+      const authorMode = ["name", "email", "both"].includes(saved.authorMode)
+        ? saved.authorMode
+        : "name";
       return {
         graph: Math.max(0, Number(saved.graph) || 0),
         stat: num("stat", DEFAULT_COLS.stat, COL_MIN.stat, COL_MAX.stat),
@@ -68,6 +72,7 @@
         order,
         visible,
         statMode,
+        authorMode,
       };
     } catch (error) {
       return defaultColumnState();
@@ -85,6 +90,7 @@
         order: [...(cols.order || OPTIONAL_COLS)],
         visible: { ...cols.visible },
         statMode: cols.statMode === "files" ? "files" : "lines",
+        authorMode: ["name", "email", "both"].includes(cols.authorMode) ? cols.authorMode : "name",
       }));
     } catch (error) { /* storage may be unavailable */ }
   }
@@ -227,6 +233,18 @@
     function statTitle(c) {
       if (!c || !c.files_changed) return "没有改动文件";
       return `${c.files_changed} 个文件，新增 ${c.additions || 0} 行，删除 ${c.deletions || 0} 行`;
+    }
+
+    function authorText(c) {
+      if (state.cols.authorMode === "email") return c.email || "";
+      if (state.cols.authorMode === "both") {
+        return c.email ? `${c.author} <${c.email}>` : c.author;
+      }
+      return c.author || "";
+    }
+
+    function authorTitle(c) {
+      return c.email ? `${c.author} <${c.email}>` : c.author;
     }
 
     function uncommittedRow(lane) {
@@ -428,6 +446,32 @@
               sub.appendChild(toggle);
             }
             row.appendChild(sub);
+          } else if (key === "author") {
+            const sub = document.createElement("span");
+            sub.className = "history-col-subchecks";
+            const parts = [
+              ["name", "名字"],
+              ["email", "邮箱"],
+              ["both", "名+邮箱"],
+            ];
+            for (const [mode, label] of parts) {
+              const toggle = document.createElement("label");
+              toggle.className = "history-col-subcheck";
+              const input = document.createElement("input");
+              input.type = "radio";
+              input.name = "history-author-mode";
+              input.checked = state.cols.authorMode === mode;
+              input.onchange = () => {
+                state.cols.authorMode = mode;
+                state.cols.visible.author = true;
+                if (mode === "both" && state.cols.author < 160) state.cols.author = 160;
+                if (mode === "email" && state.cols.author < 120) state.cols.author = 120;
+                commitLayout();
+              };
+              toggle.append(input, document.createTextNode(label));
+              sub.appendChild(toggle);
+            }
+            row.appendChild(sub);
           }
           row.appendChild(actions);
           box.appendChild(row);
@@ -527,7 +571,7 @@
           if (key === "desc") return `<div class="col-desc">${refsHtml(c.refs)}<span class="subject">${esc(c.subject)}</span></div>`;
           if (key === "stat") return `<div class="col-stat" title="${esc(statTitle(c))}">${statHtml(c)}</div>`;
           if (key === "date") return `<div class="col-date">${esc(fmtDate(c.date))}</div>`;
-          if (key === "author") return `<div class="col-author" title="${esc(c.email)}">${esc(c.author)}</div>`;
+          if (key === "author") return `<div class="col-author" title="${esc(authorTitle(c))}">${esc(authorText(c))}</div>`;
           return `<div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>`;
         }).join("");
         rows.push(`<div class="commit-row${sel}" data-hash="${esc(c.hash)}">${cells}</div>`);
