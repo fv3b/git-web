@@ -534,22 +534,31 @@
       const message = $("status-message").value;
       if (!message.trim()) { window.GitWeb.toast("先写提交说明", "err"); return; }
       if (pushAfter) {
-        const remotes = currentInfo().remotes || [];
+        const info = currentInfo();
+        const remotes = info.remotes || [];
         const remote = remotes.includes("origin") ? "origin" : remotes[0];
         if (!remote) { window.GitWeb.toast("没有配置远程", "err"); return; }
-        const branch = currentInfo().branch;
+        if (info.detached) { window.GitWeb.toast("当前不在分支上，不能推送", "err"); return; }
+        const branch = info.branch;
+        const upstream = info.upstream || "";
+        const upstreamRemote = remotes.slice().sort((a, b) => b.length - a.length)
+          .find((r) => upstream.startsWith(r + "/")) || "";
+        const dest = upstreamRemote ? upstream.slice(upstreamRemote.length + 1) : branch;
+        const target = `${upstreamRemote || remote}/${dest}`;
         window.GitWeb.runTaskDialog({
           title: "提交并推送",
-          message: `提交当前已暂存内容，并推送到 ${remote}/${branch}。`,
+          message: `提交当前已暂存内容，并推送到 ${target}。`,
           confirmLabel: o.auto ? "" : "提交并推送",
           runningText: "正在提交…",
           runningLabel: "处理中…",
           task: async ({ progress }) => {
             const r = await post("/api/commit", { repo, message });
             $("status-message").value = "";
-            progress(`已提交 ${r.hash.slice(0, 7)}，正在推送到 ${remote}/${branch}…`);
+            progress(`已提交 ${r.hash.slice(0, 7)}，正在推送到 ${target}…`);
             try {
-              await post("/api/push", { repo, remote, branch });
+              await post("/api/push", {
+                repo, remote: upstreamRemote || remote, branch, dest,
+              });
             } catch (e) {
               e.phase = "push";
               try { await refresh(); } catch (_) {}

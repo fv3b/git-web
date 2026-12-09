@@ -634,6 +634,8 @@ html[data-theme="dark"] .history-col-menu { box-shadow: 0 6px 22px rgba(0,0,0,.5
 .modal-body { margin: 8px 0 14px; }
 .dialog-text { margin: 0; white-space: pre-wrap; line-height: 1.55; }
 .dialog-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+.dialog-fields { display: flex; flex-direction: column; gap: 12px; min-width: 360px; max-width: 520px; }
+.dialog-note.push-error { color: var(--bad); }
 .dialog-field input { border: 1px solid var(--line); border-radius: 4px; padding: 7px 9px; background: var(--field); color: var(--ink); font-size: 13px; }
 .dialog-field select { border: 1px solid var(--line); border-radius: 4px; padding: 6px 9px; background: var(--field); color: var(--ink); font-size: 13px; }
 .dialog-note { color: var(--faint); font-size: 11px; }

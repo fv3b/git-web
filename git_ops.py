@@ -1508,6 +1508,90 @@ def create_tag(repo: Path, name: str | None, commit: str | None = None) -> dict:
     return {"tag": tag}
 
 
+def _validate_branch_name(repo: Path, name: str | None, what: str = "分支名") -> str:
+    name = str(name or "").strip()
+    if not name:
+        raise ApiError(400, "branch_required", f"缺少{what}")
+    if name.startswith("-"):
+        raise ApiError(400, "invalid_branch", f"{what}不合法：{name}")
+    try:
+        run_git_text(repo, ["check-ref-format", "--branch", name])
+    except ApiError as exc:
+        raise ApiError(400, "invalid_branch", f"{what}不合法：{name}") from exc
+    return name
+
+
+def _current_branch_or_empty(repo: Path) -> str:
+    try:
+        return run_git_text(repo, ["symbolic-ref", "--short", "-q", "HEAD"]).strip()
+    except ApiError:
+        return ""
+
+
+def _branch_upstream_parts(repo: Path, branch: str) -> tuple[str, str]:
+    try:
+        remote = run_git_text(repo, ["config", "--get", f"branch.{branch}.remote"]).strip()
+        merge = run_git_text(repo, ["config", "--get", f"branch.{branch}.merge"]).strip()
+    except ApiError:
+        return "", ""
+    prefix = "refs/heads/"
+    if remote and merge.startswith(prefix):
+        return remote, merge[len(prefix):]
+    return "", ""
+
+
+def delete_branch(repo: Path, name: str | None, force: bool = False) -> dict:
+    name = _validate_branch_name(repo, name)
+    current = _current_branch_or_empty(repo)
+    if current and name == current:
+        raise ApiError(400, "branch_current", f"不能删除当前分支：{name}")
+    if name == "main":
+        raise ApiError(400, "branch_protected", "main 是主分支，不能删除")
+    try:
+        run_git_text(repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{name}"])
+    except ApiError as exc:
+        raise ApiError(404, "branch_not_found", f"分支不存在：{name}") from exc
+    if not force:
+        merged = run_git_text(repo, ["branch", "--merged", "HEAD", "--format=%(refname:short)"])
+        if name not in {line.strip() for line in merged.splitlines()}:
+            raise ApiError(409, "branch_not_merged", f"分支 {name} 还有未合并的提交")
+    run_git_text(repo, ["branch", "-D" if force else "-d", name])
+    return {"name": name, "forced": bool(force)}
+
+
+def delete_tag(repo: Path, name: str | None) -> dict:
+    name = str(name or "").strip()
+    if not name:
+        raise ApiError(400, "tag_required", "缺少标签名")
+    if name.startswith("-"):
+        raise ApiError(400, "invalid_tag", f"标签名不合法：{name}")
+    try:
+        run_git_text(repo, ["check-ref-format", f"refs/tags/{name}"])
+    except ApiError as exc:
+        raise ApiError(400, "invalid_tag", f"标签名不合法：{name}") from exc
+    try:
+        run_git_text(repo, ["rev-parse", "--verify", "--quiet", f"refs/tags/{name}"])
+    except ApiError as exc:
+        raise ApiError(404, "tag_not_found", f"标签不存在：{name}") from exc
+    run_git_text(repo, ["tag", "-d", name])
+    return {"name": name}
+
+
+def delete_remote_branch(repo: Path, remote: str | None, branch: str | None) -> dict:
+    remote = str(remote or "").strip()
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    branch = _validate_branch_name(repo, branch, "远程分支名")
+    if branch in ("main", "HEAD"):
+        raise ApiError(400, "branch_protected", f"{branch} 受保护，不能删除")
+    out = run_git_text(repo, ["push", remote, "--delete", f"refs/heads/{branch}"], timeout=30)
+    try:
+        run_git_text(repo, ["update-ref", "-d", f"refs/remotes/{remote}/{branch}"])
+    except ApiError:
+        pass
+    return {"remote": remote, "branch": branch, "output": out.strip()}
+
+
 def commit(repo: Path, message: str | None) -> dict:
     msg = (message or "").strip("\r\n")
     if not msg.strip():
@@ -1673,23 +1757,46 @@ def _remote_exists(repo: Path, remote: str) -> bool:
         return False
 
 
-def push(repo: Path, remote: str = "origin", branch: str | None = None) -> dict:
+def push(
+    repo: Path, remote: str = "origin", branch: str | None = None, dest: str | None = None,
+) -> dict:
     if not _remote_exists(repo, remote):
         raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
-    ref = branch or _current_branch(repo)
-    out = run_git_text(repo, ["push", "-u", remote, ref], timeout=30)
-    return {"remote": remote, "branch": ref, "output": out.strip()}
+    ref = _validate_branch_name(repo, branch or _current_branch(repo), "本地分支名")
+    if dest is None:
+        up_remote, up_branch = _branch_upstream_parts(repo, ref)
+        dest = up_branch if up_remote == remote and up_branch else ref
+    dest = _validate_branch_name(repo, dest, "远程分支名")
+    out = run_git_text(
+        repo,
+        ["push", "-u", remote, f"refs/heads/{ref}:refs/heads/{dest}"],
+        timeout=30,
+    )
+    return {"remote": remote, "branch": ref, "dest": dest, "output": out.strip()}
 
 
 def pull(repo: Path, remote: str = "origin", branch: str | None = None) -> dict:
     if not _remote_exists(repo, remote):
         raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
     ref = branch or _current_branch(repo)
+    up_remote, up_branch = _branch_upstream_parts(repo, ref)
+    if up_remote and up_branch:
+        try:
+            run_git_text(
+                repo, ["rev-parse", "--verify", "--quiet", f"refs/remotes/{up_remote}/{up_branch}"],
+            )
+        except ApiError:
+            up_remote, up_branch = "", ""
+    use_upstream = bool(up_remote and up_branch and ref == _current_branch_or_empty(repo))
+    target = f"{up_remote}/{up_branch}" if use_upstream else f"{remote}/{ref}"
     try:
-        out = run_git_text(repo, ["pull", "--ff-only", remote, ref], timeout=30)
+        if use_upstream:
+            out = run_git_text(repo, ["pull", "--ff-only"], timeout=30)
+        else:
+            out = run_git_text(repo, ["pull", "--ff-only", remote, ref], timeout=30)
     except ApiError as exc:
         raise ApiError(409, "pull_not_ff", "本地与远程已分叉，请先处理；本工具不会自动 merge") from exc
-    return {"remote": remote, "branch": ref, "output": out.strip()}
+    return {"remote": remote, "branch": ref, "upstream": target, "output": out.strip()}
 
 
 def fetch(repo: Path, remote: str = "origin") -> dict:

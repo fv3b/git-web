@@ -105,6 +105,19 @@
       });
     }
 
+    function splitRemoteRef(name) {
+      const remotes = (currentInfo().remotes || []).slice().sort((a, b) => b.length - a.length);
+      for (const remote of remotes) {
+        if (name.startsWith(remote + "/")) {
+          return { remote, branch: name.slice(remote.length + 1) };
+        }
+      }
+      const i = name.indexOf("/");
+      return i < 0
+        ? { remote: name, branch: "" }
+        : { remote: name.slice(0, i), branch: name.slice(i + 1) };
+    }
+
     function refRow(kind, item) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -133,11 +146,38 @@
               run: () => setUpstream(item.name),
             });
           }
+        } else if (kind === "remote") {
+          const parts = splitRemoteRef(item.name);
+          items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
+          items.push({ label: `抓取 ${parts.remote}`, run: () => fetchRemote(parts.remote) });
         } else {
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
-          if (kind === "remote") items.push({ label: "抓取此远程", run: () => fetchRemote(item.name) });
         }
         items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
+        if (kind === "tag") {
+          items.push(null, { label: "删除标签…", danger: true, run: () => deleteTag(item.name) });
+        } else if (kind === "remote") {
+          const parts = splitRemoteRef(item.name);
+          if (parts.branch && parts.branch !== "HEAD") {
+            if (parts.branch === "main") {
+              items.push(null, { label: "删除远程分支（main 受保护）", disabled: true });
+            } else {
+              items.push(null, {
+                label: "删除远程分支…",
+                danger: true,
+                run: () => deleteRemoteBranch(parts.remote, parts.branch),
+              });
+            }
+          }
+        } else if (isBranch) {
+          if (isCurrent) {
+            items.push(null, { label: "删除分支（当前分支）", disabled: true });
+          } else if (item.name === "main") {
+            items.push(null, { label: "删除分支（main 受保护）", disabled: true });
+          } else {
+            items.push(null, { label: "删除分支…", danger: true, run: () => deleteBranch(item.name) });
+          }
+        }
         GitCtx.menu(e, items);
       };
       return btn;
@@ -413,19 +453,20 @@
       });
     }
 
+    async function refreshViews() {
+      await window.GitWeb.refreshRepo().catch(() => {});
+      await refreshSidebar();
+      if (statusPane && statusPane.__refresh) statusPane.__refresh();
+      if (historyPane && historyPane.__refresh) historyPane.__refresh();
+      if (stashPane && stashPane.__refresh) stashPane.__refresh();
+      if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
+    }
+
     async function refreshAll() {
       const remotes = currentInfo().remotes || [];
       const remote = remotes.includes("origin") ? "origin" : remotes[0];
-      const refreshLocal = async () => {
-        await window.GitWeb.refreshRepo().catch(() => {});
-        await refreshSidebar();
-        if (statusPane && statusPane.__refresh) statusPane.__refresh();
-        if (historyPane && historyPane.__refresh) historyPane.__refresh();
-        if (stashPane && stashPane.__refresh) stashPane.__refresh();
-        if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
-      };
       if (!remote) {
-        await refreshLocal();
+        await refreshViews();
         window.GitWeb.toast("已刷新本地状态");
         return;
       }
@@ -438,38 +479,238 @@
         successToast: "已刷新",
         failTitle: "刷新失败",
         failMessage: `没有从 ${remote} 抓到最新状态，界面保持原样。`,
-        onSuccess: refreshLocal,
+        onSuccess: refreshViews,
       });
     }
 
-    function syncAction(kind) {
-      const label = kind === "push" ? "推送" : "拉取";
+    async function deleteBranch(name) {
+      if (!(await window.GitWeb.confirm(
+        "删除分支",
+        `删除本地分支 ${name}？\n\n只删除分支引用，不删除提交；必要时可通过 git reflog 找回。`,
+        { okLabel: "删除", danger: true },
+      ))) return;
+      try {
+        await post("/api/branch-delete", { repo, name });
+      } catch (e) {
+        if (e.code !== "branch_not_merged") {
+          window.GitWeb.toast("删除失败：" + e.message, "err");
+          return;
+        }
+        if (!(await window.GitWeb.confirm(
+          "分支未合并",
+          `分支 ${name} 还有未合并到当前分支的提交。\n\n强制删除会丢失这些提交的引用；确定继续？`,
+          { okLabel: "强制删除", danger: true },
+        ))) return;
+        try {
+          await post("/api/branch-delete", { repo, name, force: true });
+        } catch (err) {
+          window.GitWeb.toast("删除失败：" + err.message, "err");
+          return;
+        }
+      }
+      if (state.activeRef === "branch:" + name) state.activeRef = "";
+      await refreshViews();
+      window.GitWeb.toast("已删除分支 " + name);
+    }
+
+    async function deleteTag(name) {
+      if (!(await window.GitWeb.confirm(
+        "删除标签",
+        `删除本地标签 ${name}？\n\n只删除本地标签，不会删除远程标签。`,
+        { okLabel: "删除", danger: true },
+      ))) return;
+      try {
+        await post("/api/tag-delete", { repo, name });
+      } catch (e) {
+        window.GitWeb.toast("删除失败：" + e.message, "err");
+        return;
+      }
+      if (state.activeRef === "tag:" + name) state.activeRef = "";
+      await refreshViews();
+      window.GitWeb.toast("已删除标签 " + name);
+    }
+
+    async function deleteRemoteBranch(remote, branch) {
+      if (!(await window.GitWeb.confirm(
+        "删除远程分支",
+        `从 ${remote} 删除分支 ${branch}？\n\n这会改动远程仓库，其他协作者也会受影响。`,
+        { okLabel: "删除", danger: true },
+      ))) return;
+      try {
+        await post("/api/remote-branch-delete", { repo, remote, branch });
+      } catch (e) {
+        window.GitWeb.toast("删除失败：" + e.message, "err");
+        return;
+      }
+      if (state.activeRef === "remote:" + remote + "/" + branch) state.activeRef = "";
+      await refreshViews();
+      window.GitWeb.toast(`已删除 ${remote}/${branch}`);
+    }
+
+    function pullAction() {
       const remotes = currentInfo().remotes || [];
       if (!remotes.length) return;
       const remote = remotes.includes("origin") ? "origin" : remotes[0];
       const branch = currentInfo().branch || "当前分支";
-      const desc = kind === "pull"
-        ? `从 ${remote}/${branch} 拉取到本地 ${branch}`
-        : `把本地 ${branch} 推送到 ${remote}/${branch}`;
+      const target = currentInfo().upstream || `${remote}/${branch}`;
       window.GitWeb.runTaskDialog({
-        title: label,
-        message: desc + "？",
-        confirmLabel: label,
-        runningText: kind === "pull"
-          ? `正在从 ${remote}/${branch} 拉取到本地 ${branch}…`
-          : `正在把本地 ${branch} 推送到 ${remote}/${branch}…`,
-        runningLabel: label + "中…",
-        task: () => post(`/api/${kind}`, { repo, remote, branch: currentInfo().branch }),
-        successToast: label + "成功",
-        failTitle: label + "失败",
-        failMessage: desc + "，操作没有完成。",
-        onSuccess: async () => {
-          await window.GitWeb.refreshRepo();
-          await refreshSidebar();
-          if (statusPane && statusPane.__refresh) statusPane.__refresh();
-          if (historyPane && historyPane.__refresh) historyPane.__refresh();
-          if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
-        },
+        title: "拉取",
+        message: `从 ${target} 拉取到本地 ${branch}？`,
+        confirmLabel: "拉取",
+        runningText: `正在从 ${target} 拉取到本地 ${branch}…`,
+        runningLabel: "拉取中…",
+        task: () => post("/api/pull", { repo, remote, branch: currentInfo().branch }),
+        successToast: "拉取成功",
+        failTitle: "拉取失败",
+        failMessage: `没有从 ${target} 拉取到本地 ${branch}。`,
+        onSuccess: refreshViews,
+      });
+    }
+
+    async function openPushDialog() {
+      const info = currentInfo();
+      const remotes = info.remotes || [];
+      const remotesByLen = remotes.slice().sort((a, b) => b.length - a.length);
+      if (!remotes.length) return;
+      if (info.detached) {
+        window.GitWeb.toast("当前不在分支上，不能推送", "err");
+        return;
+      }
+      const branch = info.branch;
+      const upstream = info.upstream || "";
+      const upstreamRemote = remotesByLen.find((r) => upstream.startsWith(r + "/")) || "";
+      const upstreamBranch = upstreamRemote ? upstream.slice(upstreamRemote.length + 1) : "";
+      const branchesOf = (remote) => (state.refs && state.refs.remote || [])
+        .map((r) => r.name)
+        .filter((name) => name.startsWith(remote + "/") && !name.endsWith("/HEAD"))
+        .map((name) => name.slice(remote.length + 1));
+
+      const body = document.createElement("div");
+      body.className = "dialog-fields";
+      const remoteField = document.createElement("label");
+      remoteField.className = "dialog-field";
+      const remoteLabel = document.createElement("span");
+      remoteLabel.textContent = "远程";
+      const remoteSelect = document.createElement("select");
+      for (const r of remotes) {
+        const opt = document.createElement("option");
+        opt.value = r;
+        opt.textContent = r;
+        remoteSelect.appendChild(opt);
+      }
+      remoteSelect.value = (upstreamRemote && remotes.includes(upstreamRemote))
+        ? upstreamRemote
+        : (remotes.includes("origin") ? "origin" : remotes[0]);
+      remoteField.append(remoteLabel, remoteSelect);
+
+      const destField = document.createElement("label");
+      destField.className = "dialog-field";
+      const destLabel = document.createElement("span");
+      destLabel.textContent = "推送到远程分支";
+      const destSelect = document.createElement("select");
+      destField.append(destLabel, destSelect);
+
+      const newField = document.createElement("label");
+      newField.className = "dialog-field";
+      const newLabel = document.createElement("span");
+      newLabel.textContent = "新分支名";
+      const newInput = document.createElement("input");
+      newInput.type = "text";
+      newInput.placeholder = "例如 feature/login";
+      newField.append(newLabel, newInput);
+
+      const note = document.createElement("div");
+      note.className = "dialog-note";
+      const error = document.createElement("div");
+      error.className = "dialog-note push-error";
+      error.hidden = true;
+      body.append(remoteField, destField, newField, note, error);
+
+      const isNew = () => destSelect.value === "__new__";
+      const targetBranch = () => (isNew() ? newInput.value.trim() : destSelect.value);
+      const updateNote = () => {
+        error.hidden = true;
+        const dest = targetBranch();
+        const remote = remoteSelect.value;
+        if (!dest) {
+          note.textContent = `本地 ${branch} → ${remote}/（待填写）`;
+          return;
+        }
+        note.textContent = `本地 ${branch} → ${remote}/${dest}`;
+        const tracked = upstreamRemote ? `${upstreamRemote}/${upstreamBranch}` : "";
+        if (dest !== branch || (tracked && tracked !== `${remote}/${dest}`)) {
+          note.textContent += `；推送后 ${branch} 将跟踪 ${remote}/${dest}`;
+        }
+        if (dest === "main" && branch !== "main") note.textContent += "。目标是 main，请确认";
+      };
+      const updateNewField = () => {
+        newField.classList.toggle("hidden", !isNew());
+        if (isNew() && !newInput.value.trim()) newInput.value = branch;
+        updateNote();
+      };
+      const fillDest = () => {
+        const remote = remoteSelect.value;
+        const branches = branchesOf(remote);
+        destSelect.replaceChildren();
+        for (const name of branches) {
+          const opt = document.createElement("option");
+          opt.value = name;
+          opt.textContent = name;
+          destSelect.appendChild(opt);
+        }
+        const newOpt = document.createElement("option");
+        newOpt.value = "__new__";
+        newOpt.textContent = "新建远程分支…";
+        destSelect.appendChild(newOpt);
+        const preferred = remote === upstreamRemote && branches.includes(upstreamBranch)
+          ? upstreamBranch
+          : (branches.includes(branch) ? branch : "__new__");
+        destSelect.value = preferred;
+        updateNewField();
+      };
+      remoteSelect.onchange = () => {
+        newInput.value = "";
+        fillDest();
+      };
+      destSelect.onchange = updateNewField;
+      newInput.oninput = updateNote;
+      fillDest();
+
+      const result = await window.GitWeb.dialog({
+        title: "推送",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "推送",
+            kind: "primary",
+            getValue: () => {
+              const dest = targetBranch();
+              if (!dest) {
+                error.textContent = "请输入远程分支名";
+                error.hidden = false;
+                newInput.focus();
+                return undefined;
+              }
+              return { remote: remoteSelect.value, dest };
+            },
+          },
+        ],
+      });
+      if (!result) return;
+      const target = `${result.remote}/${result.dest}`;
+      window.GitWeb.runTaskDialog({
+        title: "推送",
+        message: `把本地 ${branch} 推送到 ${target}`,
+        runningText: `正在把本地 ${branch} 推送到 ${target}…`,
+        runningLabel: "推送中…",
+        task: () => post("/api/push", {
+          repo, remote: result.remote, branch, dest: result.dest,
+        }),
+        successToast: `已推送到 ${target}`,
+        failTitle: "推送失败",
+        failMessage: `没有把 ${branch} 推送到 ${target}。`,
+        onSuccess: refreshViews,
       });
     }
 
@@ -591,8 +832,8 @@
 
     $("git-commit").onclick = () => { setTab("status"); if (statusPane && statusPane.__focusMessage) statusPane.__focusMessage(); };
     $("git-refresh").onclick = refreshAll;
-    $("git-pull").onclick = () => syncAction("pull");
-    $("git-push").onclick = () => syncAction("push");
+    $("git-pull").onclick = pullAction;
+    $("git-push").onclick = openPushDialog;
     $("git-stash").onclick = openStashDialog;
     $("remote-title").onclick = () => {
       if (window.GitWeb && window.GitWeb.showRemoteUrls) window.GitWeb.showRemoteUrls();

@@ -162,7 +162,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **commit_message.generate(repo)}
     if path == "/api/push" and method == "POST":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.push(repo, data.get("remote") or "origin", data.get("branch"))}
+        return 200, {"ok": True, **git_ops.push(
+            repo, data.get("remote") or "origin", data.get("branch"), data.get("dest"),
+        )}
     if path == "/api/pull" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.pull(repo, data.get("remote") or "origin", data.get("branch"))}
@@ -205,6 +207,19 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/branch" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.create_branch(repo, data.get("name"), data.get("at"))}
+    if path == "/api/branch-delete" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.delete_branch(
+            repo, data.get("name"), bool(data.get("force")),
+        )}
+    if path == "/api/tag-delete" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.delete_tag(repo, data.get("name"))}
+    if path == "/api/remote-branch-delete" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.delete_remote_branch(
+            repo, data.get("remote"), data.get("branch"),
+        )}
     if path == "/api/merge" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.merge(repo, data.get("branch"))}

@@ -236,6 +236,112 @@ class HistoryOpsTests(unittest.TestCase):
             git_ops.create_branch(repo, "feature", head)
             self.assertIn("feature", [b["name"] for b in git_ops.branches(repo)["local"]])
 
+    def test_push_to_existing_and_new_remote_branch(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = make_repo(base)
+            bare = base / "remote.git"
+            git(base, "init", "--bare", "-q", str(bare))
+            git(repo, "remote", "add", "origin", str(bare))
+
+            res = git_ops.push(repo, "origin", "main", "release")
+            self.assertEqual(res["dest"], "release")
+            self.assertIn("release", git(bare, "branch"))
+            self.assertEqual(
+                git(repo, "config", "--get", "branch.main.merge").strip(),
+                "refs/heads/release",
+            )
+            # No dest follows the configured upstream.
+            res = git_ops.push(repo, "origin", "main")
+            self.assertEqual(res["dest"], "release")
+
+            git(repo, "branch", "feature")
+            res = git_ops.push(repo, "origin", "feature", "feature/login")
+            self.assertEqual(res["dest"], "feature/login")
+            self.assertIn("feature/login", git(bare, "branch"))
+
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.push(repo, "origin", "main", "bad name")
+            self.assertEqual(ctx.exception.code, "invalid_branch")
+
+    def test_delete_branch_tag_and_remote_branch(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = make_repo(base)
+            bare = base / "remote.git"
+            git(base, "init", "--bare", "-q", str(bare))
+            git(repo, "remote", "add", "origin", str(bare))
+            git_ops.push(repo, "origin", "main")
+
+            git(repo, "branch", "feature")
+            git_ops.delete_branch(repo, "feature")
+            self.assertNotIn("feature", git(repo, "branch"))
+
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_branch(repo, "main")
+            self.assertEqual(ctx.exception.code, "branch_current")
+            git(repo, "switch", "-q", "-c", "other")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_branch(repo, "main")
+            self.assertEqual(ctx.exception.code, "branch_protected")
+            git(repo, "switch", "-q", "main")
+            git(repo, "branch", "-D", "other")
+
+            git(repo, "switch", "-q", "-c", "wip")
+            write(repo / "wip.txt", "wip\n")
+            git(repo, "add", "wip.txt")
+            git(repo, "commit", "-q", "-m", "wip")
+            git(repo, "switch", "-q", "main")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_branch(repo, "wip")
+            self.assertEqual(ctx.exception.code, "branch_not_merged")
+            git_ops.delete_branch(repo, "wip", force=True)
+            self.assertNotIn("wip", git(repo, "branch"))
+
+            git(repo, "tag", "v-test")
+            git_ops.delete_tag(repo, "v-test")
+            self.assertNotIn("v-test", git(repo, "tag"))
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_tag(repo, "v-test")
+            self.assertEqual(ctx.exception.code, "tag_not_found")
+
+            git_ops.push(repo, "origin", "main", "release")
+            self.assertIn("release", git(bare, "branch"))
+            git_ops.delete_remote_branch(repo, "origin", "release")
+            self.assertNotIn("release", git(bare, "branch"))
+            self.assertNotIn("origin/release", git(repo, "branch", "-r"))
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_remote_branch(repo, "origin", "main")
+            self.assertEqual(ctx.exception.code, "branch_protected")
+
+    def test_pull_uses_configured_upstream(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = make_repo(base)
+            bare = base / "remote.git"
+            git(base, "init", "--bare", "-q", str(bare))
+            git(repo, "remote", "add", "origin", str(bare))
+            git_ops.push(repo, "origin", "main")
+            git_ops.push(repo, "origin", "main", "release")
+
+            clone = base / "clone"
+            git(base, "clone", "-q", "-b", "release", str(bare), str(clone))
+            git(clone, "config", "user.email", "other@example.com")
+            git(clone, "config", "user.name", "Other")
+            write(clone / "b.txt", "b\n")
+            git(clone, "add", "b.txt")
+            git(clone, "commit", "-q", "-m", "remote update")
+            git(clone, "push", "-q", "origin", "HEAD:release")
+            expected = git(clone, "rev-parse", "HEAD").strip()
+
+            git_ops.pull(repo, "origin", "main")
+            self.assertEqual(git(repo, "rev-parse", "HEAD").strip(), expected)
+
+            # A stale upstream config falls back to the same-name remote branch.
+            git_ops.delete_remote_branch(repo, "origin", "release")
+            out = git_ops.pull(repo, "origin", "main")
+            self.assertIn("branch", out)
+
 
 if __name__ == "__main__":
     unittest.main()

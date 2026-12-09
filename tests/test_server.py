@@ -145,6 +145,48 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(git(self.repo, "status", "--short").strip(), "R  a.txt -> b.txt")
 
+    def test_push_dest_and_delete_routes(self):
+        bare = Path(self.td.name) / "remote.git"
+        git(Path(self.td.name), "init", "--bare", "-q", str(bare))
+        git(self.repo, "remote", "add", "origin", str(bare))
+        status, data = self.srv.request(
+            "/api/push",
+            method="POST",
+            body={
+                "repo": str(self.repo), "remote": "origin",
+                "branch": "main", "dest": "release",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["dest"], "release")
+        self.assertIn("release", git(bare, "branch"))
+
+        git(self.repo, "branch", "feature")
+        status, data = self.srv.request(
+            "/api/branch-delete",
+            method="POST",
+            body={"repo": str(self.repo), "name": "feature"},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("feature", git(self.repo, "branch"))
+
+        git(self.repo, "tag", "v-route")
+        status, data = self.srv.request(
+            "/api/tag-delete",
+            method="POST",
+            body={"repo": str(self.repo), "name": "v-route"},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("v-route", git(self.repo, "tag"))
+
+        status, data = self.srv.request(
+            "/api/remote-branch-delete",
+            method="POST",
+            body={"repo": str(self.repo), "remote": "origin", "branch": "release"},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("release", git(bare, "branch"))
+
     def test_blob_serves_worktree_and_index(self):
         (self.repo / "img.png").write_bytes(PNG_A)
         git(self.repo, "add", "img.png")
