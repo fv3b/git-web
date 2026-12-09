@@ -379,58 +379,113 @@
   // The desktop app registers the `gitweb:` scheme.  A link is the stable
   // address of one page: repo + view + tab + path, independent of the port the
   // local server happened to use.
-  function appLink() {
-    if (!state.repo) return "gitweb://open";
+  function makeAppLink(repo, view, tab, path) {
+    if (!repo) return "gitweb://open";
     const parts = [];
     const add = (key, value) => {
       if (value !== undefined && value !== null && value !== "") {
         parts.push(key + "=" + encodeURIComponent(value));
       }
     };
-    add("repo", state.repo);
-    add("view", state.view);
-    if (state.view === "git") add("tab", state.tab);
-    if (state.path) add("path", state.path);
+    const targetView = view || "worktree";
+    add("repo", repo);
+    add("view", targetView);
+    if (targetView === "git") add("tab", tab || "status");
+    if (path) add("path", path);
     return "gitweb://open?" + parts.join("&");
+  }
+
+  function appLink() {
+    return makeAppLink(state.repo, state.view, state.tab, state.path);
   }
 
   function copyAppLink() {
     if (window.GitCtx) GitCtx.copy(appLink());
   }
 
-  function browserLink() {
-    const url = new URL(location.origin + "/");
-    if (state.repo) url.searchParams.set("repo", state.repo);
-    if (state.repo) url.searchParams.set("view", state.view);
-    if (state.repo && state.view === "git") url.searchParams.set("tab", state.tab);
-    if (state.repo && state.path) url.searchParams.set("path", state.path);
-    return url.toString();
-  }
-
   function showLinkHelp() {
+    const repo = state.repo;
+    const currentFile = state.view === "worktree" ? state.path : "";
+    const repoPart = repo ? encodeURIComponent(repo) : "<仓库绝对路径>";
     const body = document.createElement("div");
     body.className = "link-help";
-    body.innerHTML = `
-      <p>每个窗口打开一个仓库。右上角的「链」按钮、菜单「文件 → 复制当前页面链接」或仓库标题右键，都能复制当前页面的<b>应用链接</b>。</p>
-      <p>在浏览器、文档或脚本里打开应用链接，会新开一个窗口回到同一页面：</p>
-      <code class="link-example" id="link-help-app"></code>
-      <p>网页版链接也可以直接打开（需要本地服务正在运行）：</p>
-      <code class="link-example" id="link-help-http"></code>
-      <p class="hint">${inApp ? "当前已在应用内；多个链接可以同时打开多个窗口。" : "装了 macOS 桌面版后，应用链接会直接打开 Git 工作台；没装则先下载 DMG 安装。"}</p>
-    `;
-    const appCode = body.querySelector("#link-help-app");
-    const httpCode = body.querySelector("#link-help-http");
-    appCode.textContent = appLink();
-    httpCode.textContent = browserLink();
-    for (const code of [appCode, httpCode]) {
-      code.title = "点击复制";
-      code.onclick = () => GitCtx.copy(code.textContent);
-    }
+
+    const intro = document.createElement("p");
+    intro.textContent = repo
+      ? "下面用当前仓库生成链接；带 <...> 的模板把占位符换成实际路径即可。点一下就复制，每个链接都会新开一个窗口。"
+      : "先在应用里打开一个仓库，点「链」就能复制实际链接；也可以按下面的格式自己拼。每个链接都会新开一个窗口。";
+    body.appendChild(intro);
+
+    const note = document.createElement("p");
+    note.className = "hint";
+    note.textContent = "链接里的路径要 URL 编码：/ 写成 %2F，空格写成 %20。应用里复制的链接已经处理好了。";
+    body.appendChild(note);
+
+    const addCase = (title, hint, links) => {
+      const box = document.createElement("div");
+      box.className = "link-case";
+      const head = document.createElement("div");
+      head.className = "link-case-title";
+      head.textContent = title;
+      box.appendChild(head);
+      if (hint) {
+        const p = document.createElement("p");
+        p.className = "hint";
+        p.textContent = hint;
+        box.appendChild(p);
+      }
+      for (const item of links) {
+        if (item.caption) {
+          const cap = document.createElement("div");
+          cap.className = "link-case-caption";
+          cap.textContent = item.caption;
+          box.appendChild(cap);
+        }
+        const code = document.createElement("code");
+        code.className = "link-example";
+        code.textContent = item.link;
+        code.title = item.link.includes("<") ? "复制后把 <...> 换成实际路径" : "点击复制";
+        code.onclick = () => GitCtx.copy(item.link);
+        box.appendChild(code);
+      }
+      body.appendChild(box);
+    };
+
+    addCase(
+      "1. 打开仓库（文件管理）",
+      "view=worktree：打开仓库的文件树，再点文件进入编辑。",
+      [{ link: repo ? makeAppLink(repo, "worktree") : `gitweb://open?repo=${repoPart}&view=worktree` }],
+    );
+
+    const fileHint = currentFile
+      ? `view=worktree&path=文件相对路径：当前文件是 ${currentFile}，下面的链接会直接打开它。`
+      : "view=worktree&path=文件相对路径：把 <文件相对路径> 换成 src/main.js 这样的仓库内路径，就会直接打开文件编辑。";
+    addCase("2. 直接打开文件编辑", fileHint, [{
+      link: repo && currentFile
+        ? makeAppLink(repo, "worktree", null, currentFile)
+        : `gitweb://open?repo=${repoPart}&view=worktree&path=<文件相对路径>`,
+    }]);
+
+    addCase(
+      "3. 直接进入 Git 管理",
+      "view=git&tab=...：tab 换成 status / history / stash，分别打开文件状态、历史、贮藏。",
+      [
+        { caption: "文件状态", link: repo ? makeAppLink(repo, "git", "status") : `gitweb://open?repo=${repoPart}&view=git&tab=status` },
+        { caption: "历史", link: repo ? makeAppLink(repo, "git", "history") : `gitweb://open?repo=${repoPart}&view=git&tab=history` },
+        { caption: "贮藏", link: repo ? makeAppLink(repo, "git", "stash") : `gitweb://open?repo=${repoPart}&view=git&tab=stash` },
+      ],
+    );
+
+    const httpNote = document.createElement("p");
+    httpNote.className = "hint";
+    httpNote.textContent = `网页版把 gitweb://open 换成 ${location.origin}/，参数不变（需要本地服务正在运行）。`;
+    body.appendChild(httpNote);
+
     showModal({
       title: "用链接打开",
       body,
       actions: [
-        { label: "复制应用链接", kind: "primary", onClick: () => GitCtx.copy(appLink()) },
+        { label: "复制当前页链接", kind: "primary", onClick: () => GitCtx.copy(appLink()) },
         { label: "关闭", onClick: () => hideModal() },
       ],
     });
@@ -548,7 +603,7 @@
         <div class="home-recent"><div class="home-recent-title">最近</div><div id="home-recent-list"></div></div>
         <div class="home-links">
           <div class="home-links-title">多窗口与链接</div>
-          <p class="hint">每个窗口打开一个仓库。复制当前页面的应用链接，以后在浏览器、文档或脚本里点开，会直接回到这个页面。</p>
+          <p class="hint">链接可以直接打开仓库、直接打开某个文件、或直接进入 Git 管理。点「链接怎么用？」看三种写法。</p>
           <div class="home-link-row">
             <button class="btn small" id="home-copy-link" type="button">复制首页链接</button>
             <button class="btn small" id="home-link-help" type="button">链接怎么用？</button>

@@ -27,27 +27,24 @@ macOS 12 及以上可用；当前 Release 是 Apple Silicon（arm64）构建。
 应用注册了 `gitweb:` URL scheme。链接格式：
 
 ```text
-gitweb://open?repo=<URL 编码后的仓库绝对路径>&view=worktree
-gitweb://open?repo=<URL 编码后的仓库绝对路径>&view=git&tab=status
-gitweb://open?repo=<URL 编码后的仓库绝对路径>&view=git&tab=history&path=<文件路径>
+gitweb://open?repo=<仓库绝对路径>&view=<worktree|git>&tab=<status|history|stash>&path=<文件相对路径>
 ```
 
-例子（路径里的 `/` 编码成 `%2F`）：
+常用场景：
 
-```text
-gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=git&tab=status
-```
+| 想直接打开 | 关键参数 | 例子 |
+| --- | --- | --- |
+| 仓库文件管理 | `view=worktree` | `gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=worktree` |
+| 直接编辑某个文件 | `view=worktree&path=文件相对路径` | `gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=worktree&path=src%2Fmain.js` |
+| Git 管理 · 文件状态 | `view=git&tab=status` | `gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=git&tab=status` |
+| Git 管理 · 历史 | `view=git&tab=history` | `gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=git&tab=history` |
+| Git 管理 · 贮藏 | `view=git&tab=stash` | `gitweb://open?repo=%2FUsers%2Fme%2Fcode%2Fproject&view=git&tab=stash` |
 
-- 在浏览器、文档、脚本或快捷指令里点开，会启动/唤醒应用并**新开一个窗口**回到同一页面。
-- 连续点多个链接，就会同时打开多个窗口、多个仓库或不同标签页。
-- 链接里的 `repo`/`path` 含空格或中文时，务必做 URL 编码；应用内复制的链接已经编码好。
+- `repo` 是仓库根目录的绝对路径；`path` 是相对仓库根的文件路径（`src/main.js` 编码成 `src%2Fmain.js`）。
+- 路径里的 `/` 编码成 `%2F`，空格编码成 `%20`，中文也要 URL 编码。最省事：在应用里打开仓库后点「链」，复制实际链接，再改 `view` / `tab` / `path`。
+- 每个链接会新开一个窗口；连续点多个链接会同时打开多个窗口、多个仓库或不同页面。
 - 第一次使用前先打开一次应用，让 macOS 注册 `gitweb:` 协议。
-
-网页版链接（需要本地服务正在运行）也支持同样参数：
-
-```text
-http://127.0.0.1:8777/?repo=<仓库绝对路径>&view=git&tab=status
-```
+- 网页版把 `gitweb://open` 换成 `http://127.0.0.1:8777/`，参数不变（需要本地服务正在运行）。
 
 ### 在应用里找不到链接入口？
 
