@@ -189,8 +189,8 @@
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
       const kindBadge = fileKindBadge(f);
       row.innerHTML = flat
-        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}`
-        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}`;
+        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}`
+        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}`;
       row.onclick = (e) => {
         const additive = e.ctrlKey || e.metaKey;
         const range = e.shiftKey;

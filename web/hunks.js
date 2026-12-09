@@ -237,6 +237,7 @@
           <div class="hunk-group-head">
             ${window.GitBadges.statusBadge(g.status || "M")}
             <span class="hunk-file" title="${esc(g.path)}">${esc(g.path)}</span>
+            ${g.old_path ? `<span class="move-from" title="从 ${esc(g.old_path)} 移动到 ${esc(g.path)}">← ${esc(g.old_path)}</span>` : ""}
             <span class="hunk-mode ${mode}">${MODE_LABEL[mode] || ""}</span>
             <span class="sp"></span>
             ${g.kind === "svg" ? `<button class="link-btn hunk-svg-toggle" data-svg-toggle="${gi}">预览</button>` : ""}

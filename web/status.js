@@ -132,7 +132,7 @@
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
       row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}
-        <span class="status-file-name"><span class="sname">${esc(name)}</span><span class="status-file-dir">${esc(dir)}</span></span>
+        <span class="status-file-name"><span class="sname">${esc(name)}</span><span class="status-file-dir">${esc(dir)}</span>${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}</span>
         <button class="mini" title="${section === "staged" ? "取消暂存" : "暂存"}">${section === "staged" ? "−" : "＋"}</button>`;
       row.onclick = (e) => {
         if (e.target.closest("button")) return;
@@ -295,6 +295,7 @@
           };
           return {
             path: f.path,
+            old_path: f.old_path || "",
             status: f.status || "M",
             mode: item.section === "staged" ? "unstage" : "stage",
             binary: !!d.binary,

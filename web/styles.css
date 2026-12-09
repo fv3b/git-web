@@ -361,6 +361,9 @@ body.split-dragging { cursor: col-resize; user-select: none; }
 .status-file-row.on .status-file-dir, .status-file-row.on .st { color: #e8f1fb; }
 .status-file-name { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; overflow: hidden; white-space: nowrap; font-size: 12px; }
 .status-file-name .sname { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.move-from { flex: 0 1 auto; min-width: 0; max-width: 45%; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 10.5px; font-family: ui-monospace, Consolas, monospace; }
+.file-row .move-from { max-width: 200px; }
+.status-file-row.on .move-from { color: #e8f1fb; }
 .status-file-dir { flex: 0 1000 auto; min-width: 0; color: var(--faint); font-size: 10.5px; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }
 .status-file-row .st, .status-file-row .mini { flex: none; }
 .status-file-row .mini { border: 0; background: transparent; color: var(--accent); font-weight: 700; cursor: pointer; padding: 0 4px; }
