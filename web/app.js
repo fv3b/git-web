@@ -449,6 +449,7 @@
         dirty: state.info.dirty_count,
         ahead: state.info.ahead,
         behind: state.info.behind,
+        unlinked: !state.info.upstream_configured && (state.info.remotes || []).length,
       }) : "";
     }
     document.title = `${state.view === "git" ? "Git 管理" : "文件管理"} · ${state.info.name || "Git 工作台"}`;

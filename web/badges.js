@@ -27,9 +27,13 @@
     const m = META[kind];
     return `<span class="count-badge ${kind}" title="${m.title(n)}">${m.label} ${n}</span>`;
   }
+  function unlinked() {
+    return `<span class="count-badge unlinked" title="当前分支没有跟踪远程分支；推送时会自动建立跟踪">未关联</span>`;
+  }
   function html(counts) {
     const c = counts || {};
-    return one("dirty", c.dirty) + one("ahead", c.ahead) + one("behind", c.behind);
+    return one("dirty", c.dirty) + one("ahead", c.ahead) + one("behind", c.behind)
+      + (c.unlinked ? unlinked() : "");
   }
   function statusBadge(code) {
     const raw = String(code || "").toUpperCase();

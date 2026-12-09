@@ -183,6 +183,7 @@ button { cursor: pointer; }
 .count-badge.dirty { color: var(--dirty-ink); background: var(--dirty-bg); border-color: var(--dirty-line); }
 .count-badge.ahead { color: var(--ahead-ink); background: var(--ahead-bg); border-color: var(--ahead-line); }
 .count-badge.behind { color: var(--behind-ink); background: var(--behind-bg); border-color: var(--behind-line); }
+.count-badge.unlinked { color: var(--muted); background: var(--panel-2); border-color: var(--line); }
 .ref-row.tracked { background: var(--tracked-bg); font-weight: 600; color: var(--accent); }
 .ref-row.tracked::before { content: "↳"; color: var(--accent); margin-right: 3px; }
 .ref-row.on .count-badge { background: rgba(255,255,255,.92); }

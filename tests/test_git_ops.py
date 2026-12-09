@@ -747,6 +747,31 @@ class GitOpsTests(unittest.TestCase):
             git_ops.delete_file(repo, "new.txt")
             self.assertFalse((repo / "new.txt").exists())
 
+    def test_sync_falls_back_to_matching_remote_and_push_sets_upstream(self):
+        with tempfile.TemporaryDirectory() as td:
+            remote = Path(td) / "remote.git"
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            repo = make_repo(Path(td))
+            git(repo, "remote", "add", "origin", str(remote))
+            git(repo, "push", "-u", "origin", "main")
+            git(repo, "branch", "--unset-upstream")
+            st = git_ops.status(repo)
+            self.assertEqual(st["upstream"], "origin/main")
+            self.assertFalse(st["upstream_configured"])
+            self.assertEqual(st["ahead"], 0)
+            (repo / "b.txt").write_text("local\n", encoding="utf-8")
+            git(repo, "add", "b.txt")
+            git(repo, "commit", "-q", "-m", "local")
+            st = git_ops.status(repo)
+            self.assertEqual(st["ahead"], 1)
+            info = git_ops.repo_info(repo)
+            self.assertEqual(info["upstream"], "origin/main")
+            self.assertFalse(info["upstream_configured"])
+            git_ops.push(repo, "origin", "main")
+            self.assertEqual(git(repo, "config", "--get", "branch.main.remote").strip(), "origin")
+            self.assertEqual(git(repo, "config", "--get", "branch.main.merge").strip(), "refs/heads/main")
+
     def test_create_dir_and_tree_lists_empty_folder(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))

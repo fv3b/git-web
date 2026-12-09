@@ -219,6 +219,49 @@ def _move_merge_map(entries: list[dict], pairs: list[dict]) -> tuple[dict[str, s
     return merged, hidden
 
 
+def _sync_counts(repo: Path, branch: str, detached: bool) -> dict:
+    upstream = ""
+    configured = False
+    if not detached and branch not in ("", "(empty)"):
+        try:
+            upstream = run_git_text(
+                repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]
+            ).strip()
+            configured = bool(upstream)
+        except ApiError:
+            upstream = ""
+    if not upstream and not detached and branch not in ("", "(empty)"):
+        try:
+            remotes = [x.strip() for x in run_git_text(repo, ["remote"]).splitlines() if x.strip()]
+        except ApiError:
+            remotes = []
+        remotes.sort(key=lambda x: 0 if x == "origin" else 1)
+        for remote in remotes:
+            ref = f"refs/remotes/{remote}/{branch}"
+            try:
+                run_git_text(repo, ["rev-parse", "--verify", "--quiet", ref])
+            except ApiError:
+                continue
+            upstream = f"{remote}/{branch}"
+            break
+    ahead = behind = 0
+    if upstream:
+        try:
+            counts = run_git_text(
+                repo, ["rev-list", "--left-right", "--count", f"HEAD...{upstream}"]
+            ).split()
+            if len(counts) == 2:
+                ahead, behind = int(counts[0]), int(counts[1])
+        except (ApiError, ValueError):
+            pass
+    return {
+        "upstream": upstream,
+        "upstream_configured": configured,
+        "ahead": ahead,
+        "behind": behind,
+    }
+
+
 def status(repo: Path, merge_moves: bool = False) -> dict:
     entries = _parse_status(repo)
     pairs = _active_move_pairs(repo, entries)
@@ -265,21 +308,11 @@ def status(repo: Path, merge_moves: bool = False) -> dict:
             branch = run_git_text(repo, ["rev-parse", "--short", "HEAD"]).strip()
         except ApiError:
             branch = "(empty)"
-    ahead = behind = 0
-    try:
-        upstream = run_git_text(
-            repo, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]
-        ).strip()
-        counts = run_git_text(repo, ["rev-list", "--left-right", "--count", f"HEAD...{upstream}"]).split()
-        if len(counts) == 2:
-            ahead, behind = int(counts[0]), int(counts[1])
-    except (ApiError, ValueError):
-        pass
+    sync = _sync_counts(repo, branch, detached)
     return {
         "branch": branch,
         "detached": detached,
-        "ahead": ahead,
-        "behind": behind,
+        **sync,
         "staged": staged,
         "unstaged": unstaged,
         "conflicts": conflicts,
@@ -341,6 +374,8 @@ def repo_info(repo: Path, merge_moves: bool = False) -> dict:
         "detached": st["detached"],
         "ahead": st["ahead"],
         "behind": st["behind"],
+        "upstream": st["upstream"],
+        "upstream_configured": st["upstream_configured"],
         "dirty": bool(st["staged"] or st["unstaged"] or st["conflicts"]),
         "dirty_count": len({e["path"] for e in st["staged"] + st["unstaged"]} | set(st["conflicts"])),
         "remotes": remotes,
@@ -1419,6 +1454,8 @@ def branches(repo: Path, merge_moves: bool = False) -> dict:
     for item in data["local"]:
         if item["name"] == data["current"]:
             item["dirty"] = dirty
+            item["ahead"] = st["ahead"]
+            item["behind"] = st["behind"]
             break
     return data
 
@@ -1621,7 +1658,7 @@ def push(repo: Path, remote: str = "origin", branch: str | None = None) -> dict:
     if not _remote_exists(repo, remote):
         raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
     ref = branch or _current_branch(repo)
-    out = run_git_text(repo, ["push", remote, ref], timeout=30)
+    out = run_git_text(repo, ["push", "-u", remote, ref], timeout=30)
     return {"remote": remote, "branch": ref, "output": out.strip()}
 
 

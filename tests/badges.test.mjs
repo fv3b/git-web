@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { statusBadge, statusLabel } = require("../web/badges.js");
+const { html } = require("../web/badges.js");
 
 test("file status badges use Chinese labels", () => {
   assert.equal(statusLabel("M"), "修改");
@@ -27,4 +28,11 @@ test("status badge keeps code colors but not the letter", () => {
   assert.match(statusBadge("U"), />未跟踪</);
   assert.match(statusBadge("?"), /class="st st-u"/);
   assert.match(statusBadge("C"), />冲突</);
+});
+
+test("unlinked badge has no fake count", () => {
+  const badge = html({ ahead: 22, unlinked: true });
+  assert.match(badge, /待推 22/);
+  assert.match(badge, />未关联</);
+  assert.doesNotMatch(badge, /未关联 1/);
 });
