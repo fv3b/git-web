@@ -576,7 +576,7 @@ html[data-theme="dark"] .history-col-menu { box-shadow: 0 6px 22px rgba(0,0,0,.5
 .commit-meta-split { grid-column: 1; grid-row: 2; }
 .commit-side-split { grid-column: 2; grid-row: 1 / 4; }
 .commit-hash { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--accent); margin-bottom: 5px; }
-.commit-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; }
+.commit-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; line-height: 1.1; white-space: nowrap; overflow: hidden; }
 .commit-summary-sep { color: var(--faint); }
 .commit-summary-date, .commit-summary-author { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; }
 .commit-summary-author { min-width: 0; }
