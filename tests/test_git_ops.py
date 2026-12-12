@@ -335,9 +335,6 @@ class GitOpsTests(unittest.TestCase):
     def test_file_hunks_marks_pure_deleted_lines_as_changed(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
-            (repo / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
-            git(repo, "add", "a.txt")
-            git(repo, "commit", "-q", "-m", "three")
             (repo / "a.txt").write_text("one\n", encoding="utf-8")
             hunks = git_ops.file_hunks(repo, "a.txt", "unstaged")["hunks"]
             del_rows = [r for h in hunks for r in h["rows"] if r["type"] == "del"]
