@@ -42,12 +42,15 @@
     const meta = STATUS[key] || { label: "其他", title: `Git 状态 ${raw}` };
     return `<span class="st st-${esc(key.toLowerCase())}" title="${esc(meta.title)}">${esc(meta.label)}</span>`;
   }
+  function pendingBadge() {
+    return `<span class="st st-pending" title="已标记冲突已解决">待暂存</span>`;
+  }
   function statusLabel(code) {
     const raw = String(code || "").toUpperCase();
     if (!raw) return "";
     return (STATUS[raw === "?" ? "U" : raw] || { label: "其他" }).label;
   }
-  const api = { html, one, statusBadge, statusLabel };
+  const api = { html, one, statusBadge, statusLabel, pendingBadge };
   if (typeof window !== "undefined") window.GitBadges = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })();

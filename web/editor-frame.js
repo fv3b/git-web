@@ -26,8 +26,15 @@
   let stageTimer = null;
   let composing = false;
   let readonly = false;
+  let newFile = false;
+  let activeTab = true;
+  let draftTimer = null;
   let eol = "\n";
   let autoReveal = false;
+  let deletedFile = false;
+  let deletedSource = "";
+  let confirmSeq = 0;
+  const pendingConfirms = new Map();
 
   function normText(t) {
     return String(t == null ? "" : t).replace(/\r+\n?/g, "\n");
@@ -79,6 +86,18 @@
   function notify(msg) {
     send("alert", { message: msg });
   }
+  function askConfirm(message, okLabel) {
+    const id = ++confirmSeq;
+    return new Promise((resolve) => {
+      pendingConfirms.set(id, resolve);
+      send("confirm", {
+        id,
+        title: "保存已删除的文件",
+        message,
+        okLabel: okLabel || "保存",
+      });
+    });
+  }
   function showError(msg) {
     const b = $("err-banner");
     if (!b) return;
@@ -124,6 +143,10 @@
     return [start, end];
   }
   function baselineTextFor(v, d) {
+    if (d && d.conflict) {
+      if (d.index != null) return d.index;
+      return d.snapshot != null ? d.snapshot : "";
+    }
     if (v === "unstaged") return d && d.index != null ? d.index : "";
     return d && d.snapshot != null ? d.snapshot : "";
   }
@@ -249,9 +272,12 @@
 
   function buildActionGutter() {
     if (!CM.GutterMarker || !CM.getChunks || !CM.rejectChunk) return [];
-    const revertTitle = () => diffView === "unstaged"
-      ? "丢弃这处改动，回退到暂存版本（只动这一小块）"
-      : "回退这一处改动到 git 快照（只动这一小块）";
+    const conflict = !!(cur && cur.conflict);
+    const revertTitle = () => conflict
+      ? "回退这一小块到冲突基线"
+      : (diffView === "unstaged"
+        ? "丢弃这处改动，回退到暂存版本（只动这一小块）"
+        : "回退这一处改动到 git 快照（只动这一小块）");
     class ActMark extends CM.GutterMarker {
       constructor(from, btns) { super(); this.from = from; this.btns = btns; }
       eq(o) { return o instanceof ActMark && o.from === this.from && o.btns === this.btns; }
@@ -287,7 +313,8 @@
             const c = chunks.find(c => c.fromB < line.to && c.toB > line.from);
             if (c) {
               let btns;
-              if (diffView === "staged") btns = "u";
+              if (conflict) btns = readonly ? "" : "r";
+              else if (diffView === "staged") btns = "u";
               else if (diffView === "unstaged") btns = readonly ? "s" : "rs";
               else if (u === null && s === null) btns = readonly ? "" : "rsu";
               else {
@@ -394,6 +421,26 @@
     } catch (e) { return false; }
   }
 
+  function deletedFileDecorations() {
+    const lineDeco = CM.Decoration.line({ class: "cm-deletedFileLine" });
+    const textDeco = CM.Decoration.mark({ class: "cm-deletedFileText" });
+    return CM.ViewPlugin.fromClass(class {
+      constructor(v) { this.decorations = this.build(v); }
+      update(u) { if (u.docChanged) this.decorations = this.build(u.view); }
+      build(v) {
+        const b = new CM.RangeSetBuilder();
+        const doc = v.state.doc;
+        for (let i = 1; i <= doc.lines; i++) {
+          const line = doc.line(i);
+          if (i === doc.lines && line.length === 0 && doc.length > 0) continue;
+          b.add(line.from, line.from, lineDeco);
+          if (line.length) b.add(line.from, line.to, textDeco);
+        }
+        return b.finish();
+      }
+    }, { decorations: (v) => v.decorations });
+  }
+
   function rebuildEditor() {
     if (!CM || !CM.EditorView) { host.innerHTML = "CM missing"; return; }
     if (view) { view.destroy(); view = null; }
@@ -401,7 +448,8 @@
     const t = buffer ? buffer.text : "";
     host.classList.remove("dv-all", "dv-unstaged", "dv-staged");
     host.classList.add("dv-" + diffView);
-    const snapshot = baselineTextFor(diffView, cur);
+    host.classList.toggle("deleted-file", !!deletedFile);
+    const snapshot = deletedFile ? t : baselineTextFor(diffView, cur);
     const mergeExt = CM.unifiedMergeView({
       original: snapshot, gutter: true, highlightChanges: true, mergeControls: false, allowInlineDiffs: false,
       diffConfig: (window.CM && window.CM.customMergeDiff) ? { override: window.CM.customMergeDiff } : undefined,
@@ -416,19 +464,46 @@
         if (u.selectionSet) updateStatusBar();
       }
     });
+    const ext = [makeEditExtensions()];
+    if (readonly) ext.push(CM.EditorState.readOnly.of(true), CM.EditorView.editable.of(false));
+    if (deletedFile) ext.push(deletedFileDecorations());
+    else ext.push(mergeExt, stageInfoField, ...buildActionGutter());
+    ext.push(updateExt);
+    view = new CM.EditorView({
+      state: CM.EditorState.create({ doc: t, extensions: ext }),
+      parent: host,
+    });
+    window.GitEditorCore.installCopy(view, CM);
+    if (!deletedFile) view.dispatch({ effects: [setStageInfo.of(computeStageInfo())] });
+    view.focus();
+    markDirty();
+    updateStatusBar();
+  }
+
+  function buildNewEditor() {
+    if (!CM || !CM.EditorView) { host.innerHTML = "CM missing"; return; }
+    if (view) { view.destroy(); view = null; }
+    host.innerHTML = "";
+    host.classList.remove("dv-all", "dv-unstaged", "dv-staged");
+    host.classList.add("dv-all");
+    const updateExt = CM.ViewPlugin.fromClass(class {
+      update(u) {
+        if (u.docChanged) {
+          if (buffer) buffer.text = u.state.doc.toString();
+          markDirty();
+          scheduleDraft();
+        }
+        if (u.selectionSet) updateStatusBar();
+      }
+    });
     view = new CM.EditorView({
       state: CM.EditorState.create({
-        doc: t,
-        extensions: [
-          makeEditExtensions(),
-          ...(readonly ? [CM.EditorState.readOnly.of(true), CM.EditorView.editable.of(false)] : []),
-          mergeExt, updateExt, stageInfoField, ...buildActionGutter(),
-        ],
+        doc: buffer ? buffer.text : "",
+        extensions: [makeEditExtensions(), updateExt],
       }),
       parent: host,
     });
     window.GitEditorCore.installCopy(view, CM);
-    view.dispatch({ effects: [setStageInfo.of(computeStageInfo())] });
     view.focus();
     markDirty();
     updateStatusBar();
@@ -453,7 +528,7 @@
       CM.EditorState.readOnly.of(true),
       CM.EditorView.editable.of(false),
       stageInfoField,
-      ...buildActionGutter(),
+      ...(cur && cur.conflict ? [] : buildActionGutter()),
     ];
     view = new CM.EditorView({ state: CM.EditorState.create({ doc: indexText, extensions: ext }), parent: host });
     window.GitEditorCore.installCopy(view, CM);
@@ -466,7 +541,10 @@
     host.classList.add("dv-" + diffView);
     const sd = $("sb-dv");
     if (sd) {
-      if (readonly && !stagedPreview) {
+      if (deletedFile && !stagedPreview) {
+        sd.style.display = "";
+        sd.textContent = "删除差异 · 整文件";
+      } else if (readonly && !stagedPreview) {
         sd.style.display = "";
         sd.textContent = "只读差异 · ＋ 暂存这一处";
       } else {
@@ -477,12 +555,14 @@
     const sc = $("sb-shortcuts");
     if (sc) sc.style.display = readonly ? "none" : "";
     if (stagedPreview) { renderStagedPreview(); return; }
+    if (deletedFile) { rebuildEditor(); return; }
     if (!view) { rebuildEditor(); return; }
     if (!swapBaseline(baselineTextFor(diffView, cur))) rebuildEditor();
     flushStageSets();
     updateStatusBar();
   }
   function setDiffView(v) {
+    if (newFile) return;
     if (!["all", "unstaged", "staged"].includes(v) || v === diffView || !cur) return;
     diffView = v;
     applyDiffView();
@@ -501,7 +581,7 @@
   }
 
   async function refreshBaselines() {
-    if (!cur || baselineInflight) return;
+    if (!cur || baselineInflight || newFile || !cur.path) return;
     baselineInflight = true;
     const my = ++switchToken;
     try {
@@ -512,14 +592,27 @@
       baselines[cur.path] = bl;
       if (bl.head !== undefined) cur.snapshot = bl.head == null ? "" : normText(bl.head);
       if (bl.index !== undefined) cur.index = bl.index == null ? "" : normText(bl.index);
+      cur.conflict = !!bl.conflict;
+      if (bl.head_sha != null) lastGit.head = bl.head_sha;
+      lastGit.index[cur.path] = bl.index_sha ?? null;
+      if (deletedFile) {
+        if (stagedPreview) applyDiffView();
+        return;
+      }
       if (stagedPreview) { applyDiffView(); return; }
       if (view) {
         if (!swapBaseline(baselineTextFor(diffView, cur))) rebuildEditor();
         flushStageSets();
       }
-      if (bl.head_sha != null) lastGit.head = bl.head_sha;
-      if (bl.index_sha != null) lastGit.index[cur.path] = bl.index_sha;
     } finally { baselineInflight = false; }
+  }
+
+  function scheduleDraft() {
+    if (!newFile || !buffer) return;
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => {
+      if (newFile && buffer) send("draft", { text: buffer.text });
+    }, 350);
   }
 
   let dirtyUI = false;
@@ -567,31 +660,62 @@
 
   function doSave(preStat) {
     if (!cur || !view || !buffer) return Promise.resolve(false);
+    if (newFile) {
+      send("saveAs", { text: curText() });
+      return Promise.resolve(false);
+    }
     if (curText() === buffer.savedText) return Promise.resolve(false);
     const text = curText();
     const check = preStat ? Promise.resolve(preStat) : statNow();
     return check.then((st) => {
-      if (st && st.sha == null && !st.error) {
+      if (!deletedFile && st && st.sha == null && !st.error) {
         notify("磁盘上的文件已被删除/移动，不能保存。");
         return false;
       }
-      return post("/api/save", { repo, path: cur.path, text: withEol(text) }).then((r) => {
-        buffer.savedText = text;
-        buffer.diskSha = r.sha;
-        lastStat = { sha: r.sha, size: r.size, mtime_ns: r.mtime_ns };
-        markDirty();
-        hideConflict();
-        setDiskState("synced", "已同步");
-        send("saved", { path: cur.path });
-        return true;
-      }).catch((e) => {
-        showError("保存失败：" + e.message);
-        return false;
+      const ready = deletedFile
+        ? askConfirm(
+            deletedSource === "head"
+              ? "这个文件已删除，且删除已进入暂存区。保存会在原路径重建文件，但暂存区里的删除记录仍会保留，需要你之后自行取消暂存或重新暂存。"
+              : "这个文件在工作区已删除，暂存区里还有它。保存会在原路径重建文件；内容与暂存版本相同则删除记录消失，不同则变成修改。",
+            "保存并重建",
+          )
+        : Promise.resolve(true);
+      return ready.then((ok) => {
+        if (!ok) return false;
+        return post("/api/save", { repo, path: cur.path, text: withEol(text) }).then((r) => {
+          const wasDeleted = deletedFile;
+          deletedFile = false;
+          deletedSource = "";
+          buffer.savedText = text;
+          buffer.diskSha = r.sha;
+          lastStat = { sha: r.sha, size: r.size, mtime_ns: r.mtime_ns };
+          markDirty();
+          hideConflict();
+          setDiskState("synced", "已同步");
+          send("saved", { path: cur.path });
+          if (wasDeleted) {
+            if (view) { view.destroy(); view = null; }
+            applyDiffView();
+            startStatWatch();
+            refreshBaselines();
+            send("toast", { message: "已按原路径重建文件", kind: "" });
+          }
+          return true;
+        }).catch((e) => {
+          showError("保存失败：" + e.message);
+          return false;
+        });
       });
     });
   }
   function saveNow() {
-    if (!cur || !view || !buffer || !isDirty()) return Promise.resolve(false);
+    if (!cur || !view || !buffer) return Promise.resolve(false);
+    if (newFile) {
+      send("saveAs", { text: curText() });
+      return Promise.resolve(false);
+    }
+    if (!isDirty()) return Promise.resolve(false);
+    if (deletedFile) return doSave(null);
     return statNow().then((st) => {
       if (st && st.sha == null && !st.error) { notify("磁盘上的文件已被删除/移动，不能保存。"); return false; }
       if (st && st.sha && buffer.diskSha && st.sha !== buffer.diskSha) { showConflict(); return false; }
@@ -600,7 +724,7 @@
   }
 
   async function pollDisk() {
-    if (!cur || !view || composing) return;
+    if (!cur || !view || composing || newFile || deletedFile || !cur.path || !activeTab) return;
     try {
       const r = await post("/api/stat", { repo, docs: [cur.path] });
       if (!r.stats) return;
@@ -636,13 +760,53 @@
     document.addEventListener("visibilitychange", () => { if (!document.hidden) pollDisk(); });
   }
 
+  function loadNew(text) {
+    path = "";
+    eol = "\n";
+    cur = { path: "", label: "未命名", snapshot: "", index: "", newFile: true };
+    buffer = { text: normText(text || ""), savedText: "", diskSha: null };
+    lastStat = null;
+    lastGit = { head: null, index: {} };
+    newFile = true;
+    deletedFile = false;
+    deletedSource = "";
+    buildNewEditor();
+    setDiskState("", "新文件 · 未保存");
+    send("loaded", { path: "", newFile: true });
+  }
+
+  function adoptPath(nextPath, text, sha) {
+    path = nextPath;
+    newFile = false;
+    deletedFile = false;
+    deletedSource = "";
+    clearTimeout(draftTimer);
+    draftTimer = null;
+    cur = { path: nextPath, label: nextPath, snapshot: "", index: "", newFile: false };
+    const saved = normText(text || "");
+    buffer.savedText = saved;
+    if (buffer.text !== saved) buffer.text = curText();
+    buffer.diskSha = sha || null;
+    lastStat = sha ? { sha } : null;
+    lastGit = { head: null, index: { [nextPath]: null } };
+    startStatWatch();
+    setDiskState("synced", "已保存");
+    markDirty();
+    send("saved", { path: nextPath });
+    send("loaded", { path: nextPath });
+  }
+
   async function load() {
     try {
       showError("");
       const r = await get(`/api/file?repo=${encodeURIComponent(repo)}&path=${encodeURIComponent(path)}`);
+      deletedFile = !!r.deleted;
+      deletedSource = r.source || "";
       if (r.binary) {
-        host.innerHTML = "<div class='hint' style='padding:20px'>二进制/超大文件，只读；可在左侧文件树右键整文件暂存。</div>";
-        send("binary", { path });
+        host.innerHTML = `<div class='hint' style='padding:20px'>${deletedFile
+          ? "工作区已删除；显示的是 Git 里的快照，二进制/超大文件只读。"
+          : "二进制/超大文件，只读；可在左侧文件树右键整文件暂存。"}</div>`;
+        send("binary", { path, deleted: deletedFile });
         return;
       }
       const rawText = r.text;
@@ -650,17 +814,23 @@
       const text = normText(rawText);
       const bl = await post("/api/baselines", { repo, docs: [path] });
       const b = bl.baselines && bl.baselines[path] ? bl.baselines[path] : {};
-      cur = { path, label: path, snapshot: b.head == null ? "" : normText(b.head), index: b.index == null ? "" : normText(b.index) };
+      cur = { path, label: path, snapshot: b.head == null ? "" : normText(b.head), index: b.index == null ? "" : normText(b.index), conflict: !!b.conflict };
       baselines[path] = b;
       buffer = { text, savedText: text, diskSha: r.sha };
-      lastStat = { sha: r.sha, size: r.size, mtime_ns: r.mtime_ns };
-      lastGit = { head: b.head_sha || null, index: {} };
-      if (b.index_sha) lastGit.index[path] = b.index_sha;
+      lastStat = deletedFile ? null : { sha: r.sha, size: r.size, mtime_ns: r.mtime_ns };
+      lastGit = { head: b.head_sha || null, index: { [path]: b.index_sha ?? null } };
       applyDiffView();
       if (autoReveal) scrollToFirstChangeSoon();
       if (readonly) setDiskState("", "只读");
+      else if (deletedFile) setDiskState("warn", "工作区已删除 · 整文件删除差异");
       else { setDiskState("synced", "已同步"); startStatWatch(); }
-      send("loaded", { path, binary: false });
+      if (deletedFile) {
+        send("toast", {
+          message: "工作区已删除，整文件按删除差异标红；编辑后保存会确认并重建文件",
+          kind: "",
+        });
+      }
+      send("loaded", { path, binary: false, deleted: deletedFile });
     } catch (e) {
       showError("打开文件失败：" + e.message);
       host.innerHTML = "<div class='hint' style='padding:20px'>打开失败</div>";
@@ -685,31 +855,71 @@
 
   document.addEventListener("compositionstart", () => { composing = true; });
   document.addEventListener("compositionend", () => { composing = false; });
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    const key = e.key.toLowerCase();
+    if (key === "p" && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      send("shortcut", { name: "quickOpen" });
+    } else if (key === "f" && e.shiftKey) {
+      e.preventDefault();
+      send("shortcut", { name: "search" });
+    } else if (key === "g" && !e.shiftKey) {
+      e.preventDefault();
+      send("shortcut", { name: "gotoLine" });
+    }
+  }, true);
 
   window.addEventListener("message", (ev) => {
     const msg = ev.data || {};
     if (msg.source !== "git-web-parent") return;
+    if (msg.type === "confirmResult") {
+      const resolve = pendingConfirms.get(msg.id);
+      if (resolve) { pendingConfirms.delete(msg.id); resolve(!!msg.ok); }
+      return;
+    }
     if (msg.type === "init") {
       applyTheme(msg.theme);
       repo = msg.repo;
-      path = msg.path;
       readonly = !!msg.readonly;
       autoReveal = !!msg.autoReveal;
       if (msg.view && ["all", "unstaged", "staged"].includes(msg.view)) diffView = msg.view;
+      if (msg.newFile) { loadNew(msg.text || ""); return; }
+      path = msg.path;
+      newFile = false;
       load();
     } else if (msg.type === "setTheme") {
       applyTheme(msg.theme);
     } else if (msg.type === "setAutoReveal") {
       autoReveal = !!msg.autoReveal;
       if (msg.revealNow) scrollToFirstChangeSoon();
+    } else if (msg.type === "setActive") {
+      activeTab = !!msg.active;
+      if (activeTab) pollDisk();
     } else if (msg.type === "setDiffView") {
       setDiffView(msg.view);
     } else if (msg.type === "save") {
       saveNow();
+    } else if (msg.type === "saveNow") {
+      saveNow().then((ok) => send("saveResult", { id: msg.id, ok: !!ok }));
+    } else if (msg.type === "adoptPath") {
+      adoptPath(msg.path, msg.text, msg.sha);
+    } else if (msg.type === "goto") {
+      if (!view) return;
+      const lines = view.state.doc.lines;
+      const lineNo = Math.max(1, Math.min(Number(msg.line) || 1, lines));
+      const line = view.state.doc.line(lineNo);
+      const col = Math.max(1, Number(msg.column) || 1);
+      const pos = Math.min(line.to, line.from + col - 1);
+      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      view.focus();
     } else if (msg.type === "refresh") {
       refreshBaselines();
     } else if (msg.type === "destroy") {
       if (statTimer) clearInterval(statTimer);
+      clearTimeout(draftTimer);
+      for (const resolve of pendingConfirms.values()) resolve(false);
+      pendingConfirms.clear();
       if (view) { view.destroy(); view = null; }
     }
   });
@@ -723,9 +933,13 @@
     const ranges = v.state.selection.ranges.filter((r) => !r.empty);
     const selected = ranges.map((r) => v.state.sliceDoc(r.from, r.to)).join("\n");
     const copyText = window.GitEditorCore ? window.GitEditorCore.copySelection(v, CM) : selected;
-    const replaceSelection = (text) => {
-      const r = v.state.selection.main;
-      v.dispatch({ changes: { from: r.from, to: r.to, insert: text }, selection: { anchor: r.from + text.length } });
+    const replaceRanges = (text, onlySelected) => {
+      const ranges = v.state.selection.ranges.filter((r) => !onlySelected || !r.empty);
+      if (!ranges.length) return;
+      v.dispatch({
+        changes: ranges.map((r) => ({ from: r.from, to: r.to, insert: text })),
+        selection: { anchor: ranges[0].from + text.length },
+      });
       v.focus();
     };
     const items = [
@@ -733,13 +947,21 @@
     ];
     if (!readonly) {
       items.push(
-        { label: "剪切", disabled: !selected, run: () => { GitCtx.copy(selected); replaceSelection(""); } },
+        { label: "剪切", disabled: !selected, run: () => { GitCtx.copy(selected); replaceRanges("", true); } },
         { label: "粘贴", run: async () => {
-          try { replaceSelection(await navigator.clipboard.readText()); } catch (err) {}
+          try { replaceRanges(await navigator.clipboard.readText(), false); } catch (err) {}
         } },
       );
     }
+    if (selected) {
+      items.push(
+        null,
+        { label: "选下一处相同文本", run: () => { if (CM.selectNextOccurrence) CM.selectNextOccurrence(v); v.focus(); } },
+        { label: "全选相同文本", run: () => { window.GitEditorCore.selectAllOccurrences(v); v.focus(); } },
+      );
+    }
     items.push(
+      null,
       { label: "全选", run: () => { v.dispatch({ selection: { anchor: 0, head: v.state.doc.length } }); v.focus(); } },
     );
     if (!readonly) items.push(null, { label: "保存", run: () => saveNow() });
@@ -756,6 +978,7 @@
   };
 
   window.GitEditorCore.bindCopyControls(document, () => view, CM);
+  window.GitEditorCore.bindFontSizeControl(document);
 
   // parent waits for this before sending init
   send("ready", { path: "" });

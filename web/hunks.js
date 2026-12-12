@@ -5,7 +5,7 @@
   const WRAP_KEY = "git-web.hunkWrap";
   const COPY_LINES_KEY = "git-web.copyWithLines";
   const WRAP_EVENT = "git-web:hunk-wrap";
-  const MODE_LABEL = { stage: "未暂存", unstage: "已暂存", readonly: "提交差异" };
+  const MODE_LABEL = { stage: "未暂存", unstage: "已暂存", readonly: "提交差异", conflict: "冲突未解决" };
 
   function wrapEnabled() {
     try { return localStorage.getItem(WRAP_KEY) !== "0"; } catch (e) { return true; }
@@ -156,6 +156,7 @@
       }
       toolbar.innerHTML = `
         <span class="hunks-summary">${summary}</span>
+        ${opts.onEditGroup ? `<span class="hint hunk-edit-tip">双击未暂存块编辑</span>` : ""}
         <span class="sp"></span>
         <label class="hunk-wrap-toggle" title="所有改动块共用这个设置">
           <input type="checkbox" id="hunks-wrap"${state.wrap ? " checked" : ""}> 自动换行
@@ -190,7 +191,7 @@
     function actionsHtml(gi, hi) {
       const g = groups[gi];
       const h = g && (g.hunks || [])[hi];
-      if (!g || !h || g.mode === "readonly") return "";
+      if (!g || !h || g.mode === "readonly" || g.mode === "conflict") return "";
       const selected = selectedRowsInHunk(gi, hi).length > 0;
       if (g.mode === "stage") {
         return `<button class="btn tiny" data-hunk-act="stage" data-group="${gi}" data-hunk="${hi}">${selected ? "暂存行" : "暂存区块"}</button>
@@ -232,14 +233,22 @@
       const parts = [];
       groups.forEach((g, gi) => {
         const mode = g.mode || "readonly";
+        const conflictResolved = mode === "conflict" && g.resolved;
+        const modeLabel = conflictResolved ? "已解决 · 待暂存" : (MODE_LABEL[mode] || "");
         const hunks = g.hunks || [];
-        parts.push(`<section class="hunk-group" data-group="${gi}">
+        parts.push(`<section class="hunk-group${mode === "conflict" ? " conflict-group" : ""}" data-group="${gi}">
           <div class="hunk-group-head">
             ${window.GitBadges.statusBadge(g.status || "M")}
+            ${conflictResolved ? window.GitBadges.pendingBadge() : ""}
             <span class="hunk-file" title="${esc(g.path)}">${esc(g.path)}</span>
             ${g.old_path ? `<span class="move-from" title="从 ${esc(g.old_path)} 移动到 ${esc(g.path)}">← ${esc(g.old_path)}</span>` : ""}
-            <span class="hunk-mode ${mode}">${MODE_LABEL[mode] || ""}</span>
+            <span class="hunk-mode ${mode}${conflictResolved ? " resolved" : ""}">${modeLabel}</span>
             <span class="sp"></span>
+            ${mode === "conflict" && !conflictResolved ? `<button class="btn tiny hunk-resolve" data-group-act="resolve" data-group="${gi}" title="标记冲突已解决">标记已解决</button>
+              <button class="btn tiny danger hunk-reset" data-group-act="reset" data-group="${gi}" title="丢弃本地解决改动，恢复 Git 生成的冲突标记（冲突仍然存在）">还原冲突</button>` : ""}
+            ${conflictResolved ? `<button class="btn tiny hunk-stage" data-group-act="stage-resolved" data-group="${gi}" title="暂存整个文件">暂存</button>
+              <button class="btn tiny hunk-unmark" data-group-act="unmark" data-group="${gi}" title="撤销“已解决”标记">取消标记</button>
+              <button class="btn tiny danger hunk-reset" data-group-act="reset" data-group="${gi}" title="丢弃本地解决改动，恢复 Git 生成的冲突标记（冲突仍然存在）">还原冲突</button>` : ""}
             ${g.kind === "svg" ? `<button class="link-btn hunk-svg-toggle" data-svg-toggle="${gi}">预览</button>` : ""}
             ${g.binary ? "" : `<span class="hint">${hunks.length} 处</span>`}
           </div>`);
@@ -261,10 +270,19 @@
           </div>`);
         } else if (!hunks.length) {
           const meta = groupMeta(g);
-          parts.push(`<div class="hunk-empty hint pad-sm">
-            <div>没有可显示的改动</div>
-            ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
-          </div>`);
+          if (mode === "conflict") {
+            parts.push(`<div class="hunk-empty hint pad-sm">
+              <div>${conflictResolved
+                ? "已标记冲突已解决。"
+                : "冲突文件没有可显示的行级改动，可能是一方删除、一方修改。"}</div>
+              ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
+            </div>`);
+          } else {
+            parts.push(`<div class="hunk-empty hint pad-sm">
+              <div>没有可显示的改动</div>
+              ${meta ? `<div class="hunk-file-meta" title="${esc(groupMetaTitle(g))}">${esc(meta)}</div>` : ""}
+            </div>`);
+          }
         } else {
           hunks.forEach((h, hi) => {
             const key = hunkKey(gi, hi);
@@ -416,9 +434,25 @@
     }
 
     scroll.addEventListener("click", (e) => {
+      const gb = e.target.closest("[data-group-act]");
+      if (gb) {
+        const g = groups[Number(gb.getAttribute("data-group"))];
+        if (g && opts.onGroupAction) opts.onGroupAction(g, gb.getAttribute("data-group-act"));
+        return;
+      }
       const b = e.target.closest("[data-hunk-act]");
       if (!b) return;
       hunkAction(Number(b.getAttribute("data-group")), Number(b.getAttribute("data-hunk")), b.getAttribute("data-hunk-act"));
+    });
+    scroll.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      const groupEl = e.target.closest(".hunk-group");
+      if (!groupEl || !opts.onEditGroup) return;
+      const gi = Number(groupEl.getAttribute("data-group"));
+      const g = groups[gi];
+      if (!g || (g.mode !== "stage" && g.mode !== "conflict") || g.binary || g.large_text) return;
+      e.preventDefault();
+      opts.onEditGroup(g, gi);
     });
     scroll.addEventListener("mousedown", (e) => {
       if (e.target.closest("button")) return;

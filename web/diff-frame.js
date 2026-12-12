@@ -48,5 +48,6 @@
     if (msg.type === "destroy" && view) { view.destroy(); view = null; }
   });
   window.GitEditorCore.bindCopyControls(document, () => view, CM);
+  window.GitEditorCore.bindFontSizeControl(document);
   parent.postMessage({ source: "git-web-diff", type: "ready" }, "*");
 })();

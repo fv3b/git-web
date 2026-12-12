@@ -5,6 +5,9 @@
   const esc = window.esc;
   const LS_SIDE = "git-web.gitSideW";
   const LS_TAG_MODE = "git-web.tagMode";
+  const AUTO_FETCH_ENABLED = "git-web.autoFetch";
+  const AUTO_FETCH_MINUTES = "git-web.autoFetchMinutes";
+  const AUTO_FETCH_PRESETS = [5, 10, 30];
 
   function readTagMode() {
     try {
@@ -39,62 +42,38 @@
       tagToken: 0,
       tagMode: readTagMode(),
       panes: {},
+      remoteTagDetails: {},
+      autoFetchAt: 0,
+      autoFetching: false,
+      autoFetchQueued: false,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
-    let tagTipEl = null;
-    let tagTipToken = 0;
+    let destroyed = false;
+    let foregroundTimer = null;
+    let autoFetchTimer = null;
 
     function hideTagTip() {
-      tagTipToken++;
-      if (tagTipEl) {
-        tagTipEl.remove();
-        tagTipEl = null;
-      }
-      window.removeEventListener("scroll", hideTagTip, true);
+      if (window.GitHint) window.GitHint.hide();
     }
 
     function showTagTip(item, row) {
-      hideTagTip();
-      const token = ++tagTipToken;
-      const tip = document.createElement("div");
-      tip.className = "tag-tip";
-      const name = document.createElement("div");
-      name.className = "tag-tip-name";
-      name.textContent = item.name;
-      const message = document.createElement("div");
-      message.className = "tag-tip-msg";
-      message.textContent = item.message || "（无说明）";
-      const meta = document.createElement("div");
-      meta.className = "tag-tip-meta";
-      meta.textContent = "";
-      meta.hidden = true;
-      tip.append(name, message, meta);
-      document.body.appendChild(tip);
-      tagTipEl = tip;
-      const place = () => {
-        if (!tip.isConnected) return;
-        const rect = row.getBoundingClientRect();
-        const size = tip.getBoundingClientRect();
-        let left = rect.right + 10;
-        if (left + size.width > window.innerWidth - 8) {
-          left = Math.max(8, rect.left - size.width - 10);
-        }
-        const top = Math.min(Math.max(8, rect.top), Math.max(8, window.innerHeight - size.height - 8));
-        tip.style.left = `${left}px`;
-        tip.style.top = `${top}px`;
-      };
-      place();
+      if (!window.GitHint) return;
+      window.GitHint.show(row, { title: item.name, body: "正在加载说明…" });
       get("/api/tag-detail", { repo, name: item.name }).then((detail) => {
-        if (token !== tagTipToken || !tip.isConnected) return;
-        message.textContent = detail.message || "（无说明）";
+        if (!window.GitHint.isOpenFor(row)) return;
         const parts = [];
         if (detail.tagger) parts.push(detail.tagger);
         if (detail.date) parts.push(detail.date.replace("T", " ").slice(0, 16));
-        meta.textContent = parts.join(" · ");
-        meta.hidden = !parts.length;
-        place();
-      }).catch(() => {});
-      window.addEventListener("scroll", hideTagTip, true);
+        window.GitHint.update(row, {
+          title: item.name,
+          body: detail.message || "（无说明）",
+          meta: parts.join(" · "),
+        });
+      }).catch(() => {
+        if (window.GitHint.isOpenFor(row)) {
+          window.GitHint.update(row, { title: item.name, body: "说明加载失败" });
+        }
+      });
     }
 
     root.innerHTML = `
@@ -109,7 +88,7 @@
             <div id="side-branches" class="refs-list"></div>
           </div>
           <div class="git-side-section">
-            <div class="git-side-title tag-side-title" id="tag-mode-toggle" role="button" tabindex="0" title="点击或右键设置标签显示范围"><span>标签</span></div>
+            <div class="git-side-title tag-side-title" id="tag-mode-toggle" role="button" tabindex="0" title="点击或右键设置标签显示范围"><span>标签</span><button id="tag-reload" class="side-action tag-reload" type="button" title="刷新远程标签" aria-label="刷新远程标签">↻</button></div>
             <div id="side-tags" class="refs-list"></div>
           </div>
           <div class="git-side-section">
@@ -130,6 +109,8 @@
             <button class="btn small" id="git-push">推送</button>
             <span class="toolbar-sep" aria-hidden="true"></span>
             <button class="btn small" id="git-stash">贮藏…</button>
+            <span class="sp"></span>
+            <button class="icon-btn" id="git-settings" type="button" title="Git 管理设置" aria-label="Git 管理设置">⚙</button>
           </div>
           <div class="git-content" id="git-content"></div>
         </section>
@@ -249,6 +230,7 @@
           items.push({ label: "定位到该提交", run: () => selectRemoteTag(item) });
           items.push(null, { label: "复制远程标签名", run: () => GitCtx.copy(`${item.remote}/${item.name}`) });
           items.push({ label: `抓取 ${item.remote} 的此标签`, run: () => fetchTag(item.remote, item.name) });
+          items.push(null, { label: "编辑远程标签…", run: () => editTag(item) });
           items.push(null, {
             label: "删除远程标签…",
             danger: true,
@@ -259,9 +241,10 @@
         } else if (kind === "tag") {
           items.push({ label: "定位到该提交", run: () => selectRef(kind, item) });
           items.push({ label: "查看标签说明…", run: () => showTagDetail(item.name) });
-          if (state.tagMode !== "sync") {
-            items.push({ label: "编辑标签…", run: () => editTag(item) });
-          }
+          items.push({
+            label: state.tagMode === "sync" ? "编辑标签（本地+远程）…" : "编辑标签…",
+            run: () => editTag(item),
+          });
           items.push(null, { label: "复制名称", run: () => GitCtx.copy(item.name) });
           if (state.tagMode !== "sync") {
             items.push({ label: "推送到远程…", run: () => pushTag(item.name) });
@@ -336,6 +319,11 @@
 
     function renderSidebar() {
       hideTagTip();
+      const tagReload = $("tag-reload");
+      if (tagReload) {
+        tagReload.hidden = state.tagMode === "local";
+        tagReload.disabled = !!state.remoteTagsLoading;
+      }
       renderNavCounts();
       const tagLocalOnly = state.tagMode === "local";
       const tagSync = state.tagMode === "sync";
@@ -403,6 +391,7 @@
         return;
       }
       const token = ++state.tagToken;
+      state.remoteTagDetails = {};
       state.remoteTagsLoading = true;
       state.remoteTagsError = "";
       renderSidebar();
@@ -477,7 +466,7 @@
         failTitle: "标签同步失败",
         failMessage: "没有同步全部标签。可在标签菜单切换为「也显示远程标签」查看各远程标签。",
         onSuccess: async () => {
-          await refreshViews();
+          await refreshViews({ remoteTags: false });
           await afterTagSync(result);
         },
       });
@@ -494,7 +483,7 @@
       if (!local && !remotes.length) return;
       const scope = local && remotes.length ? "本地和全部远程" : (local ? "本地" : "远程");
       window.GitWeb.runTaskDialog({
-        title: "删除标签（自动联动）",
+        title: "删除标签（本地和远程一起删）",
         message: `删除标签「${name}」（${scope}）？`,
         confirmLabel: "删除",
         runningText: "正在删除…",
@@ -505,22 +494,26 @@
             progress(`正在删除 ${remote}…`);
             try {
               await post("/api/remote-tag-delete", { repo, remote, name });
+              removeRemoteTagCache(remote, name);
             } catch (e) {
               failures.push(`${remote}：${e.message}`);
             }
           }
-          if (failures.length) throw new Error(failures.join("；"));
+          if (failures.length) {
+            renderSidebar();
+            throw new Error(failures.join("；"));
+          }
           if (local) await post("/api/tag-delete", { repo, name });
         },
         successToast: `已删除标签 ${name}`,
         failTitle: "删除标签没有全部完成",
-        failMessage: "删除没有全部完成。可在标签菜单切换为「也显示远程标签」关闭自动联动后再处理。",
+        failMessage: "删除没有全部完成。可在标签菜单切回「也显示远程标签」关闭标签同步后再处理。",
         onSuccess: async () => {
           if (state.activeRef === "tag:" + name) state.activeRef = "";
           for (const remote of remotes) {
             if (state.activeRef === `rtag:${remote}/${name}`) state.activeRef = "";
           }
-          await refreshViews();
+          await refreshViews({ remoteTags: false });
         },
       });
     }
@@ -579,6 +572,7 @@
           onChanged: () => { refreshSidebar(); },
           onOpenHistory: (path) => openHistory(path),
           onOpenFile: (path) => { if (opts.onOpenFile) opts.onOpenFile(path); },
+          onRemoteFailed: () => { autoFetch(true); },
         });
         statusPane = el;
       } else if (tab === "history") {
@@ -604,9 +598,13 @@
       return el;
     }
 
-    function setTab(tab, options) {
+    async function setTab(tab, options) {
       const o = options || {};
       if (!["status", "history", "stash"].includes(tab)) tab = "status";
+      if (tab !== state.tab && state.tab === "status" && statusPane && statusPane.__leaveStatus) {
+        const ok = await statusPane.__leaveStatus();
+        if (!ok) return false;
+      }
       state.tab = tab;
       if (tab === "history") {
         if (o.path !== undefined) state.path = o.path || "";
@@ -620,7 +618,7 @@
       for (const [name, el] of Object.entries(state.panes)) el.classList.toggle("hidden", name !== tab);
       applyTabButtons();
       if (!o.silent && window.GitWeb && GitWeb.setGitLocation) GitWeb.setGitLocation(tab, state.path);
-      if (!existed || o.refresh === false) return;
+      if (!existed || o.refresh === false) return true;
       if (tab === "history" && historyPane) {
         if (historyPane.__setPath) historyPane.__setPath(state.path);
       } else if (tab === "status" && statusPane && statusPane.__refresh) {
@@ -628,6 +626,7 @@
       } else if (tab === "stash" && stashPane && stashPane.__refresh) {
         stashPane.__refresh();
       }
+      return true;
     }
 
     function openHistory(path) {
@@ -769,14 +768,175 @@
       });
     }
 
-    async function refreshViews() {
+    async function refreshViews(options) {
+      const o = options || {};
       await window.GitWeb.refreshRepo().catch(() => {});
       await refreshSidebar();
       if (statusPane && statusPane.__refresh) statusPane.__refresh();
       if (historyPane && historyPane.__refresh) historyPane.__refresh();
       if (stashPane && stashPane.__refresh) stashPane.__refresh();
       if (window.GitWeb.refreshWorktree) window.GitWeb.refreshWorktree();
-      loadRemoteTags();
+      if (o.remoteTags !== false && state.tagMode === "all") loadRemoteTags();
+    }
+
+    const AUTO_FETCH_MIN_MS = 30 * 1000;
+
+    function modalOpen() {
+      const mask = document.getElementById("modal-mask");
+      return !!(mask && mask.classList.contains("show"));
+    }
+
+    async function refreshAfterFetch() {
+      if (destroyed) return;
+      try { await window.GitWeb.refreshRepo(); } catch (e) { /* repo may be gone */ }
+      if (destroyed) return;
+      if (historyPane && historyPane.__refreshQuiet) {
+        try { await historyPane.__refreshQuiet(); } catch (e) { /* silent */ }
+      }
+    }
+
+    // Silent, read-only fetch used by page activation, window focus and failed
+    // push/pull. It never opens a dialog and never triggers tag sync.
+    function autoFetch(force) {
+      if (destroyed) return Promise.resolve(false);
+      if (!(currentInfo().remotes || []).length) return Promise.resolve(false);
+      if (!force && Date.now() - (state.autoFetchAt || 0) < AUTO_FETCH_MIN_MS) {
+        return Promise.resolve(false);
+      }
+      if (state.autoFetching) {
+        if (force) state.autoFetchQueued = true;
+        return Promise.resolve(false);
+      }
+      const remotes = currentInfo().remotes || [];
+      const remote = remotes.includes("origin") ? "origin" : remotes[0];
+      if (!remote) return Promise.resolve(false);
+      state.autoFetching = true;
+      state.autoFetchAt = Date.now();
+      return post("/api/fetch", { repo, remote })
+        .then(async () => {
+          if (!destroyed) await refreshAfterFetch();
+          return true;
+        })
+        .catch((e) => {
+          console.debug("[git-web] 自动抓取失败", e);
+          return false;
+        })
+        .finally(() => {
+          state.autoFetching = false;
+          if (state.autoFetchQueued) {
+            state.autoFetchQueued = false;
+            setTimeout(() => autoFetch(true), 0);
+          }
+        });
+    }
+
+    function onActivate() {
+      if (destroyed || root.classList.contains("hidden") || modalOpen()) return;
+      autoFetch(false);
+    }
+
+    function onForeground() {
+      if (destroyed || document.visibilityState !== "visible") return;
+      if (root.classList.contains("hidden") || modalOpen()) return;
+      clearTimeout(foregroundTimer);
+      foregroundTimer = setTimeout(() => {
+        foregroundTimer = null;
+        autoFetch(false);
+      }, 250);
+    }
+
+    window.addEventListener("focus", onForeground);
+    document.addEventListener("visibilitychange", onForeground);
+
+    function readAutoFetch() {
+      try {
+        const enabled = localStorage.getItem(AUTO_FETCH_ENABLED) === "1";
+        const raw = Number(localStorage.getItem(AUTO_FETCH_MINUTES));
+        const minutes = AUTO_FETCH_PRESETS.includes(raw) ? raw : 10;
+        return { enabled, minutes };
+      } catch (e) {
+        return { enabled: false, minutes: 10 };
+      }
+    }
+
+    function writeAutoFetch(enabled, minutes) {
+      try {
+        localStorage.setItem(AUTO_FETCH_ENABLED, enabled ? "1" : "0");
+        localStorage.setItem(AUTO_FETCH_MINUTES, String(AUTO_FETCH_PRESETS.includes(minutes) ? minutes : 10));
+      } catch (e) { /* storage may be unavailable */ }
+    }
+
+    function updateSettingsTitle() {
+      const btn = $("git-settings");
+      if (!btn) return;
+      const cfg = readAutoFetch();
+      btn.title = cfg.enabled
+        ? `Git 管理设置（定时抓取：每 ${cfg.minutes} 分钟）`
+        : "Git 管理设置";
+    }
+
+    function restartAutoFetchTimer() {
+      clearInterval(autoFetchTimer);
+      autoFetchTimer = null;
+      const cfg = readAutoFetch();
+      updateSettingsTitle();
+      if (!cfg.enabled || destroyed) return;
+      autoFetchTimer = setInterval(() => {
+        if (destroyed || document.visibilityState !== "visible") return;
+        if (root.classList.contains("hidden") || modalOpen()) return;
+        autoFetch(false);
+      }, cfg.minutes * 60 * 1000);
+    }
+
+    async function openGitSettings() {
+      const cfg = readAutoFetch();
+      let selected = cfg.minutes;
+      const body = document.createElement("div");
+      body.className = "git-settings";
+      const row = document.createElement("label");
+      row.className = "git-settings-row";
+      const enabled = document.createElement("input");
+      enabled.type = "checkbox";
+      enabled.checked = cfg.enabled;
+      const rowText = document.createElement("span");
+      rowText.textContent = "定时抓取";
+      row.append(enabled, rowText);
+      const presets = document.createElement("div");
+      presets.className = "git-settings-presets";
+      const presetButtons = [];
+      for (const minutes of AUTO_FETCH_PRESETS) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn small" + (minutes === selected ? " on" : "");
+        button.textContent = `${minutes} 分钟`;
+        button.onclick = () => {
+          selected = minutes;
+          for (const item of presetButtons) item.classList.toggle("on", item === button);
+        };
+        presetButtons.push(button);
+        presets.appendChild(button);
+      }
+      const note = document.createElement("div");
+      note.className = "git-settings-note";
+      note.textContent = "只在 Git 管理页可见时生效；切走暂停。只抓远程引用，不合并、不改工作区，也不会刷新远程标签。";
+      body.append(row, presets, note);
+      const result = await window.GitWeb.dialog({
+        title: "Git 管理设置",
+        body,
+        actions: [
+          { label: "取消", value: null },
+          {
+            label: "保存",
+            kind: "primary",
+            getValue: () => ({ enabled: enabled.checked, minutes: selected }),
+          },
+        ],
+      });
+      if (!result) return;
+      writeAutoFetch(result.enabled, result.minutes);
+      restartAutoFetchTimer();
+      window.GitWeb.toast(result.enabled ? `定时抓取：每 ${result.minutes} 分钟` : "定时抓取已关闭");
+      if (result.enabled) autoFetch(false);
     }
 
     async function refreshAll() {
@@ -844,7 +1004,7 @@
         }
       }
       if (state.activeRef === "branch:" + name) state.activeRef = "";
-      await refreshViews();
+      await refreshViews({ remoteTags: false });
       window.GitWeb.toast("已删除分支 " + name);
     }
 
@@ -855,6 +1015,30 @@
         if (entry) out[remote] = entry;
       }
       return out;
+    }
+
+    function addRemoteTagCache(remote, name, localTag) {
+      if (!remote || !name) return;
+      cancelRemoteTagLoad();
+      if (!state.remoteTags[remote]) state.remoteTags[remote] = { tags: {} };
+      if (!state.remoteTags[remote].tags) state.remoteTags[remote].tags = {};
+      state.remoteTags[remote].tags[name] = {
+        sha: (localTag && localTag.sha) || "",
+        commit: (localTag && (localTag.object_sha || localTag.sha)) || "",
+      };
+      state.remoteTagsLoaded = true;
+    }
+
+    function removeRemoteTagCache(remote, name) {
+      cancelRemoteTagLoad();
+      const data = state.remoteTags[remote];
+      if (data && data.tags) delete data.tags[name];
+    }
+
+    function cancelRemoteTagLoad() {
+      if (!state.remoteTagsLoading) return;
+      state.tagToken++;
+      state.remoteTagsLoading = false;
     }
 
     function dialogCheck(text, checked, value, type) {
@@ -904,12 +1088,20 @@
     }
 
     async function editTag(item) {
-      let detail;
-      try {
-        detail = await get("/api/tag-detail", { repo, name: item.name });
-      } catch (e) {
-        window.GitWeb.toast("读取标签失败：" + e.message, "err");
-        return;
+      const isRemote = !!item.isRemote;
+      const scope = isRemote ? "remote" : (state.tagMode === "sync" ? "sync" : "local");
+      const cacheKey = isRemote ? `${item.remote}/${item.name}` : "";
+      let detail = isRemote ? (state.remoteTagDetails[cacheKey] || null) : null;
+      const needsRemoteLoad = isRemote && !detail;
+      if (!isRemote) {
+        try {
+          detail = await get("/api/tag-detail", { repo, name: item.name });
+        } catch (e) {
+          window.GitWeb.toast("读取标签失败：" + e.message, "err");
+          return;
+        }
+      } else if (!detail) {
+        detail = { message: "", annotated: false, sha: "", commit: "" };
       }
       const body = document.createElement("div");
       body.className = "dialog-fields";
@@ -929,15 +1121,30 @@
       msgInput.rows = 5;
       msgInput.value = detail.message || "";
       msgField.append(msgLabel, msgInput);
+      const baseNote = scope === "remote"
+        ? `只修改 ${item.remote} 上的这个标签，本地和其他远程不变。改名时先创建新标签，全部成功后再删除旧标签。`
+        : scope === "sync"
+          ? "修改本地和所有拥有这个标签的远程。改名时先创建新标签，全部成功后再删除旧标签；失败会尽量回滚。"
+          : "只修改本地标签，远程标签不变。清空说明会变成轻量标签。";
       const note = document.createElement("div");
       note.className = "dialog-note";
-      note.textContent = "只修改本地标签，远程标签不变。清空说明会变成轻量标签。";
+      note.textContent = baseNote;
+      let loadingSpin = null;
+      if (needsRemoteLoad) {
+        msgInput.disabled = true;
+        msgInput.placeholder = "正在读取远程标签说明…";
+        note.replaceChildren();
+        loadingSpin = document.createElement("span");
+        loadingSpin.className = "task-spinner";
+        note.append(loadingSpin, document.createTextNode("正在读取远程标签说明…"));
+      }
       const error = document.createElement("div");
       error.className = "dialog-note push-error";
       error.hidden = true;
       body.append(nameField, msgField, note, error);
-      const result = await window.GitWeb.dialog({
-        title: "编辑标签",
+      const dialogPromise = window.GitWeb.dialog({
+        title: scope === "remote" ? `编辑远程标签 ${item.remote}/${item.name}`
+          : scope === "sync" ? "编辑标签（本地和全部远程）" : "编辑标签",
         body,
         actions: [
           { label: "取消", value: null },
@@ -957,30 +1164,127 @@
           },
         ],
       });
+      if (needsRemoteLoad) {
+        const primary = document.querySelector("#modal-box .modal-actions .btn.primary");
+        if (primary) primary.disabled = true;
+        get("/api/remote-tag-detail", { repo, remote: item.remote, name: item.name })
+          .then((loaded) => {
+            if (!body.isConnected) return;
+            detail = loaded;
+            state.remoteTagDetails[cacheKey] = loaded;
+            if (loadingSpin) loadingSpin.remove();
+            msgInput.disabled = false;
+            msgInput.placeholder = "";
+            msgInput.value = loaded.message || "";
+            note.textContent = baseNote;
+            if (primary) primary.disabled = false;
+          })
+          .catch((e) => {
+            if (!body.isConnected) return;
+            if (loadingSpin) loadingSpin.remove();
+            note.textContent = "读取远程标签说明失败：" + e.message;
+            error.textContent = "可以取消后重试。";
+            error.hidden = false;
+            if (primary) primary.disabled = true;
+          });
+      }
+      const result = await dialogPromise;
       if (!result) return;
       if (result.name === item.name && result.message === (detail.message || "")) return;
-      try {
-        await post("/api/tag-edit", {
-          repo, name: item.name, new_name: result.name, message: result.message,
-        });
-      } catch (e) {
-        window.GitWeb.toast("修改标签失败：" + e.message, "err");
+
+      if (scope === "local") {
+        try {
+          await post("/api/tag-edit", {
+            repo, name: item.name, new_name: result.name, message: result.message,
+          });
+        } catch (e) {
+          window.GitWeb.toast("修改标签失败：" + e.message, "err");
+          return;
+        }
+        if (state.activeRef === "tag:" + item.name) state.activeRef = "";
+        await refreshViews({ remoteTags: false });
+        window.GitWeb.toast(result.name === item.name
+          ? `已更新标签 ${result.name}`
+          : `已重命名标签 ${item.name} → ${result.name}`);
         return;
       }
-      if (state.activeRef === "tag:" + item.name) state.activeRef = "";
-      await refreshViews();
-      window.GitWeb.toast(result.name === item.name
-        ? `已更新标签 ${result.name}`
-        : `已重命名标签 ${item.name} → ${result.name}`);
+
+      let out = null;
+      window.GitWeb.runTaskDialog({
+        title: scope === "remote" ? "编辑远程标签" : "编辑标签（本地和全部远程）",
+        message: scope === "remote"
+          ? `只修改 ${item.remote} 上的标签 ${item.name}。改名时先创建新标签，成功后再删除旧标签。`
+          : `修改本地和所有拥有 ${item.name} 的远程。改名时先创建新标签，全部成功后再删除旧标签。`,
+        runningText: "正在编辑标签…",
+        runningLabel: "编辑中…",
+        task: async () => {
+          if (scope === "remote") {
+            const remoteInfo = state.remoteTags[item.remote] && state.remoteTags[item.remote].tags;
+            const expected = (remoteInfo && remoteInfo[item.name] && remoteInfo[item.name].sha)
+              || detail.sha || "";
+            out = await post("/api/tag-edit-remote", {
+              repo, remote: item.remote, name: item.name,
+              new_name: result.name, message: result.message, expected_sha: expected,
+            });
+          } else {
+            out = await post("/api/tag-edit-sync", {
+              repo, name: item.name, new_name: result.name, message: result.message,
+            });
+          }
+        },
+        failTitle: (e) => e.code === "tag_edit_partial" ? "标签编辑没有全部完成" : "编辑标签失败",
+        failMessage: (e) => e.code === "tag_edit_partial"
+          ? "部分远程没有完成，详细结果见下方。"
+          : "标签没有修改完成。",
+        onSuccess: async () => {
+          if (state.activeRef === "tag:" + item.name) state.activeRef = "";
+          if (state.activeRef === `rtag:${item.remote || ""}/${item.name}`) state.activeRef = "";
+          if (out) {
+            state.remoteTagDetails = {};
+            const data = { sha: out.sha, object_sha: out.commit };
+            if (scope === "remote") {
+              removeRemoteTagCache(item.remote, item.name);
+              addRemoteTagCache(item.remote, out.name, data);
+            } else {
+              const remaining = new Set((out.old_remaining || []).map((x) => x.remote));
+              for (const remote of out.remotes || []) {
+                if (!remaining.has(remote)) removeRemoteTagCache(remote, item.name);
+                addRemoteTagCache(remote, out.name, data);
+              }
+            }
+          }
+          renderSidebar();
+          await refreshViews({ remoteTags: false });
+          if (out) {
+            window.GitWeb.toast(out.renamed
+              ? `已把标签 ${item.name} 改为 ${out.name}`
+              : `已更新标签 ${out.name}`);
+          }
+          if (out && out.old_remaining && out.old_remaining.length) {
+            window.GitWeb.toast(
+              "旧标签没有从全部远程删除：" + out.old_remaining.map((x) => x.remote).join("、"),
+              "err",
+            );
+          }
+          if (out && out.local_delete_error) {
+            window.GitWeb.toast("本地旧标签没有删除：" + out.local_delete_error, "err");
+          }
+        },
+      });
     }
 
     async function deleteTagDialog(name, local, remoteNames) {
       if (state.tagMode === "sync") {
-        if (local && !state.remoteTagsLoaded) await loadRemoteTags();
+        if (local && !state.remoteTagsLoaded) {
+          await loadRemoteTags();
+          if (!state.remoteTagsLoaded) {
+            window.GitWeb.toast("远程标签没有加载成功，先切到「也显示远程标签」刷新后再删", "err");
+            return;
+          }
+        }
         deleteSyncedTag(name, local, remoteNames);
         return;
       }
-      if (local && !state.remoteTagsLoaded) await loadRemoteTags();
       const remotes = (local ? Object.keys(tagRemoteMap(name)) : (remoteNames || []))
         .filter(Boolean)
         .sort((a, b) => {
@@ -1087,7 +1391,7 @@
           return;
         }
         clearActive();
-        await refreshViews();
+        await refreshViews({ remoteTags: false });
         window.GitWeb.toast(`已删除本地标签 ${name}`);
         return;
       }
@@ -1103,11 +1407,13 @@
             progress(`正在删除 ${remote}…`);
             try {
               await post("/api/remote-tag-delete", { repo, remote, name });
+              removeRemoteTagCache(remote, name);
             } catch (e) {
               failures.push(`${remote}：${e.message}`);
             }
           }
           if (failures.length) {
+            renderSidebar();
             const error = new Error(failures.join("；"));
             error.phase = "remote";
             throw error;
@@ -1116,6 +1422,7 @@
             try {
               await post("/api/tag-delete", { repo, name });
             } catch (e) {
+              renderSidebar();
               e.phase = "local";
               throw e;
             }
@@ -1132,7 +1439,7 @@
             : "远程标签没有全部删除。"),
         onSuccess: async () => {
           clearActive();
-          await refreshViews();
+          await refreshViews({ remoteTags: false });
         },
       });
     }
@@ -1141,6 +1448,7 @@
       const list = (remotes || []).filter(Boolean);
       if (!list.length) return;
       const target = list.join("、");
+      const localTag = (state.refs && state.refs.tags || []).find((t) => t.name === name) || {};
       window.GitWeb.runTaskDialog({
         title: "推送标签",
         message: `把标签 ${name} 推送到 ${target}？`,
@@ -1153,19 +1461,22 @@
             if (list.length > 1) progress(`正在推送到 ${remote}…`);
             try {
               await post("/api/tag-push", { repo, remote, name });
+              addRemoteTagCache(remote, name, localTag);
             } catch (e) {
               failures.push(`${remote}：${e.message}`);
             }
           }
-          loadRemoteTags();
-          if (failures.length) throw new Error(failures.join("；"));
+          if (failures.length) {
+            renderSidebar();
+            throw new Error(failures.join("；"));
+          }
         },
         successToast: `已推送标签 ${name}`,
         failTitle: "推送标签失败",
         failMessage: `标签 ${name} 没有推送到全部远程。`,
         onSuccess: async () => {
-          await refreshSidebar();
-          loadRemoteTags();
+          renderSidebar();
+          await refreshViews({ remoteTags: false });
         },
       });
     }
@@ -1175,6 +1486,10 @@
       if (!remotes.length) {
         window.GitWeb.toast("没有配置远程", "err");
         return;
+      }
+      if (!state.remoteTagsLoaded) {
+        window.GitWeb.toast("正在读取远程标签…");
+        await loadRemoteTags();
       }
       if (remotes.length === 1) {
         pushTagTo(remotes, name);
@@ -1249,7 +1564,7 @@
         successToast: `已抓取 ${remote}/${name}`,
         failTitle: "抓取标签失败",
         failMessage: `没有从 ${remote} 抓到标签 ${name}。`,
-        onSuccess: refreshViews,
+        onSuccess: () => refreshViews({ remoteTags: false }),
       });
     }
 
@@ -1266,7 +1581,7 @@
         failMessage: `没有删除 ${remote}/${branch}，远程状态没有改变。`,
         onSuccess: async () => {
           if (state.activeRef === "remote:" + remote + "/" + branch) state.activeRef = "";
-          await refreshViews();
+          await refreshViews({ remoteTags: false });
         },
       });
     }
@@ -1283,11 +1598,18 @@
         confirmLabel: "拉取",
         runningText: `正在从 ${target} 拉取到本地 ${branch}…`,
         runningLabel: "拉取中…",
-        task: () => post("/api/pull", { repo, remote, branch: currentInfo().branch }),
+        task: async () => {
+          try {
+            await post("/api/pull", { repo, remote, branch: currentInfo().branch });
+          } catch (e) {
+            autoFetch(true);
+            throw e;
+          }
+        },
         successToast: "拉取成功",
-        failTitle: "拉取失败",
+        failTitle: (e) => e.code === "pull_diverged" ? "本地与远端已分叉" : "拉取失败",
         failMessage: `没有从 ${target} 拉取到本地 ${branch}。`,
-        onSuccess: refreshViews,
+        onSuccess: () => refreshViews({ remoteTags: false }),
       });
     }
 
@@ -1432,13 +1754,28 @@
         message: `把本地 ${branch} 推送到 ${target}`,
         runningText: `正在把本地 ${branch} 推送到 ${target}…`,
         runningLabel: "推送中…",
-        task: () => post("/api/push", {
-          repo, remote: result.remote, branch, dest: result.dest,
-        }),
+        task: async () => {
+          try {
+            await post("/api/push", {
+              repo, remote: result.remote, branch, dest: result.dest,
+            });
+          } catch (e) {
+            autoFetch(true);
+            throw e;
+          }
+        },
         successToast: `已推送到 ${target}`,
-        failTitle: "推送失败",
+        failTitle: (e) => e.code === "push_rejected" ? "远端有新提交，推送被拒绝" : "推送失败",
         failMessage: `没有把 ${branch} 推送到 ${target}。`,
-        onSuccess: refreshViews,
+        failActions: (e) => e.code === "push_rejected" ? [{
+          label: "查看分叉",
+          kind: "primary",
+          onClick: () => {
+            window.GitWeb.hideModal(true);
+            setTab("history", { path: "" });
+          },
+        }] : null,
+        onSuccess: () => refreshViews({ remoteTags: false }),
       });
     }
 
@@ -1563,31 +1900,21 @@
     $("git-pull").onclick = pullAction;
     $("git-push").onclick = openPushDialog;
     $("git-stash").onclick = openStashDialog;
+    $("git-settings").onclick = openGitSettings;
     const setTagMode = (mode) => {
       state.tagMode = ["local", "all", "sync"].includes(mode) ? mode : "all";
       writeTagMode(state.tagMode);
       renderSidebar();
       if (state.tagMode === "all") loadRemoteTags();
     };
-    const enableSyncMode = async () => {
+    const enableTagSync = async () => {
       if (state.tagMode === "sync") return;
-      const body = document.createElement("div");
-      body.className = "dialog-text";
-      body.textContent = "自动联动会把本地标签和全部远程标签当成同一个：\n\n· 刷新/抓取时，把远程标签下载到本地，并把本地缺少的标签补推到包含该提交的远程；\n· 新建标签时，自动推送到所有包含该提交的远程；\n· 删除标签时，删除本地和所有远程副本。\n\n不同远程历史不相交时，只推送包含该提交的远程；远程失败会弹框提示，可选择继续或回滚。不想联动时，在菜单切回「也显示远程标签」。";
-      const ok = await window.GitWeb.dialog({
-        title: "自动联动",
-        body,
-        actions: [
-          { label: "取消", value: false },
-          { label: "启用自动联动", kind: "primary", value: true },
-        ],
-      });
-      if (!ok) return;
       setTagMode("sync");
       if (!(currentInfo().remotes || []).length) {
-        window.GitWeb.toast("没有配置远程，自动联动只显示本地标签");
+        window.GitWeb.toast("没有配置远程，标签只能留在本地");
         return;
       }
+      if (!state.remoteTagsLoaded) await loadRemoteTags();
       syncTagsTask();
     };
     const openTagModeMenu = (e) => {
@@ -1603,8 +1930,12 @@
         },
         null,
         {
-          label: `${state.tagMode === "sync" ? "✓ " : ""}自动联动（本地+全部远程）…`,
-          run: () => { if (state.tagMode !== "sync") enableSyncMode(); },
+          label: `${state.tagMode === "sync" ? "✓ " : ""}本地和远程标签自动保持一致`,
+          hint: {
+            title: "本地和远程标签自动保持一致",
+            body: "打开后，本地标签和所有远程标签会被当成同一套：\n· 新建标签时，自动推送到远程仓库；\n· 删除标签时，本地和远程一起删；\n· 刷新或抓取时，自动补齐两边缺少的标签。\n会改动远程标签。不想这样时，在标签菜单切回「也显示远程标签」。",
+          },
+          run: () => { if (state.tagMode !== "sync") enableTagSync(); },
         },
       ]);
     };
@@ -1615,11 +1946,20 @@
       openTagModeMenu(e);
     };
     tagTitle.onkeydown = (e) => {
+      if (e.target !== tagTitle) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         const r = tagTitle.getBoundingClientRect();
         openTagModeMenu({ clientX: r.left, clientY: r.bottom });
       }
+    };
+    const tagReload = $("tag-reload");
+    tagReload.onclick = (e) => {
+      e.stopPropagation();
+      loadRemoteTags();
+    };
+    tagReload.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") e.stopPropagation();
     };
     $("remote-title").onclick = () => {
       if (window.GitWeb && window.GitWeb.showRemoteUrls) window.GitWeb.showRemoteUrls();
@@ -1634,13 +1974,19 @@
 
     const onRepoChanged = () => { refreshSidebar(); };
     window.addEventListener("git-web:repo-changed", onRepoChanged);
-    const onTagsChanged = () => { refreshSidebar(); loadRemoteTags(); };
+    const onTagsChanged = () => { refreshSidebar(); };
     window.addEventListener("git-web:tags-changed", onTagsChanged);
 
     root.__refresh = refresh;
+    root.__activate = () => onActivate();
     root.__setTab = (tab, path) => setTab(tab, { path, silent: true });
     root.__setPath = (path) => { state.path = path || ""; if (historyPane && historyPane.__setPath) historyPane.__setPath(state.path); };
     root.__destroy = () => {
+      destroyed = true;
+      clearTimeout(foregroundTimer);
+      clearInterval(autoFetchTimer);
+      window.removeEventListener("focus", onForeground);
+      document.removeEventListener("visibilitychange", onForeground);
       hideTagTip();
       window.removeEventListener("git-web:repo-changed", onRepoChanged);
       window.removeEventListener("git-web:tags-changed", onTagsChanged);
@@ -1656,8 +2002,9 @@
       // stash list arrives after refreshSidebar; refreshSidebar selects the first.
     }
     refreshSidebar();
-    loadRemoteTags();
+    if (state.tagMode !== "local") loadRemoteTags();
+    restartAutoFetchTimer();
   }
 
-  window.GitManage = { mount, refresh: (root) => root?.__refresh?.(), setTab: (root, tab, path) => root?.__setTab?.(tab, path) };
+  window.GitManage = { mount, refresh: (root) => root?.__refresh?.(), setTab: (root, tab, path) => root?.__setTab?.(tab, path), onActivate: (root) => root?.__activate?.() };
 })();

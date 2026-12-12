@@ -137,9 +137,8 @@
     const state = {
       repo, info, path: pathFilter || "", q: "",
       commits: [], total: 0, hasMore: false, visible: 50,
-      selected: null, loading: false, dirtyCount: 0,
-      files: [], selectedFiles: new Set(), fileAnchor: null,
-      hunks: null, hunkToken: 0, selectToken: 0,
+      selected: null, loading: false, dirtyCount: 0, quietPending: false,
+      files: [], selectToken: 0,
       suppressAutoSelect: false, pendingSelection: null, initialLoad: null,
       detailH: window.GitSplit ? GitSplit.num(LS_DETAIL, 250) : 250,
       metaH: window.GitSplit ? GitSplit.num(LS_META, 42) : 42,
@@ -186,6 +185,35 @@
     detail.style.height = state.detailH + "px";
     detail.style.setProperty("--meta-h", state.metaH + "%");
     detail.style.setProperty("--history-side-w", state.sideW + "%");
+    const fileHunks = window.GitFileHunks.mount({
+      listHost: $("commit-files"),
+      hunksHost: $("commit-diff"),
+      emptyListText: "这个提交没有改动文件",
+      emptyHunksText: "选择文件查看改动块",
+      loadGroup: async (path) => {
+        const d = await get("/api/commit-hunks", { repo, hash: state.selected, path });
+        const f = state.files.find((x) => x.path === path);
+        const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, hash: state.selected, side })}`;
+        return {
+          path,
+          status: (f && f.status) || "M",
+          mode: "readonly",
+          binary: !!d.binary,
+          hunks: d.hunks || [],
+          old_size: d.old_size,
+          new_size: d.new_size,
+          kind: d.kind,
+          mime: d.mime,
+          old_lfs: !!d.old_lfs,
+          new_lfs: !!d.new_lfs,
+          large_text: !!d.large_text,
+          diff_summary: d.diff_summary || null,
+          old_url: blobUrl("old"),
+          new_url: blobUrl("new"),
+        };
+      },
+      onContextMenu: (e, paths) => fileMenu(e, paths),
+    });
     renderHeader();
     root.querySelector(".commit-head").addEventListener("contextmenu", (e) => {
       e.preventDefault();
@@ -260,6 +288,64 @@
         body.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
       } finally {
         state.loading = false;
+        if (state.quietPending) {
+          state.quietPending = false;
+          refreshQuiet();
+        }
+      }
+    }
+
+    function scrollAnchor() {
+      if (!state.commits.length) return null;
+      const top = scroll.getBoundingClientRect().top;
+      for (const row of body.querySelectorAll(".commit-row[data-hash]")) {
+        const hash = row.getAttribute("data-hash");
+        if (!hash || hash === "__worktree__") continue;
+        const rect = row.getBoundingClientRect();
+        if (rect.bottom > top + 1) {
+          return { hash, offset: rect.top - top };
+        }
+      }
+      return null;
+    }
+
+    function restoreScrollAnchor(anchor) {
+      if (!anchor) return;
+      const row = body.querySelector(`.commit-row[data-hash="${anchor.hash}"]`);
+      if (!row) return;
+      const top = scroll.getBoundingClientRect().top;
+      const delta = (row.getBoundingClientRect().top - top) - anchor.offset;
+      if (delta) scroll.scrollTop += delta;
+    }
+
+    // Silent refresh used after an automatic fetch: keep the loaded row count,
+    // selected commit and the on-screen position of the top commit.
+    async function refreshQuiet() {
+      if (state.loading) { state.quietPending = true; return; }
+      state.loading = true;
+      const anchor = scrollAnchor();
+      const keepVisible = Math.max(state.visible, 50);
+      try {
+        await loadDirty();
+        const limit = Math.min(Math.max(200, keepVisible), 1000);
+        const data = await get("/api/log", {
+          repo, skip: 0, limit, q: state.q, path: state.path,
+        });
+        state.commits = data.commits || [];
+        state.total = data.total || state.commits.length;
+        state.hasMore = !!data.has_more;
+        state.visible = Math.min(Math.max(keepVisible, 50), Math.max(state.commits.length, 50));
+        $("hist-count").textContent = `${state.total} 条`;
+        render();
+        restoreScrollAnchor(anchor);
+      } catch (e) {
+        // Automatic refresh must not interrupt the user with an error.
+      } finally {
+        state.loading = false;
+        if (state.quietPending) {
+          state.quietPending = false;
+          refreshQuiet();
+        }
       }
     }
 
@@ -674,111 +760,16 @@
       if (scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 40) loadMore();
     };
 
-    function destroyHunks() {
-      if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
-    }
-
-    function renderFileList() {
-      const files = $("commit-files");
-      files.replaceChildren();
-      if (!state.files.length) {
-        files.innerHTML = `<div class="hint pad-sm">这个提交没有改动文件</div>`;
-        return;
-      }
-      for (const f of state.files) {
-        const row = document.createElement("button");
-        row.className = "commit-file-row" + (state.selectedFiles.has(f.path) ? " on" : "");
-        row.title = f.path;
-        row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}<span class="fname">${esc(f.path)}</span><span class="num">${f.additions == null ? "" : "+" + f.additions} ${f.deletions == null ? "" : "-" + f.deletions}</span>`;
-        row.onclick = (e) => selectFile(f.path, e);
-        row.oncontextmenu = (e) => {
-          e.preventDefault();
-          if (!state.selectedFiles.has(f.path)) selectFile(f.path, null);
-          fileMenu(e);
-        };
-        files.appendChild(row);
-      }
-    }
-
-    function selectFile(path, e, silent) {
-      const order = state.files.map((f) => f.path);
-      if (e && e.shiftKey && state.fileAnchor) {
-        const a = order.indexOf(state.fileAnchor);
-        const b = order.indexOf(path);
-        if (a >= 0 && b >= 0) {
-          if (!(e.ctrlKey || e.metaKey)) state.selectedFiles.clear();
-          const [lo, hi] = a <= b ? [a, b] : [b, a];
-          for (let i = lo; i <= hi; i++) state.selectedFiles.add(order[i]);
-        } else {
-          state.selectedFiles.clear();
-          state.selectedFiles.add(path);
-        }
-      } else if (e && (e.ctrlKey || e.metaKey)) {
-        if (state.selectedFiles.has(path)) state.selectedFiles.delete(path);
-        else state.selectedFiles.add(path);
-        state.fileAnchor = path;
-      } else {
-        state.selectedFiles.clear();
-        state.selectedFiles.add(path);
-        state.fileAnchor = path;
-      }
-      if (!state.selectedFiles.size) state.fileAnchor = null;
-      renderFileList();
-      if (!silent) showHunks();
-    }
-
-    async function showHunks() {
-      const host = $("commit-diff");
-      const paths = [...state.selectedFiles];
-      if (!state.selected || !paths.length) {
-        destroyHunks();
-        host.innerHTML = `<div class="hint">选择文件查看改动块</div>`;
-        return;
-      }
-      const token = ++state.hunkToken;
-      host.innerHTML = `<div class="hint">加载改动块…</div>`;
-      try {
-        const groups = await Promise.all(paths.map(async (path) => {
-          const d = await get("/api/commit-hunks", { repo, hash: state.selected, path });
-          const f = state.files.find((x) => x.path === path);
-          const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, hash: state.selected, side })}`;
-          return {
-            path,
-            status: (f && f.status) || "M",
-            mode: "readonly",
-            binary: !!d.binary,
-            hunks: d.hunks || [],
-            old_size: d.old_size,
-            new_size: d.new_size,
-            kind: d.kind,
-            mime: d.mime,
-            old_lfs: !!d.old_lfs,
-            new_lfs: !!d.new_lfs,
-            large_text: !!d.large_text,
-            diff_summary: d.diff_summary || null,
-            old_url: blobUrl("old"),
-            new_url: blobUrl("new"),
-          };
-        }));
-        if (token !== state.hunkToken) return;
-        destroyHunks();
-        host.innerHTML = "";
-        state.hunks = window.GitHunks.mount(host, groups, {});
-      } catch (e) {
-        if (token !== state.hunkToken) return;
-        host.innerHTML = `<div class="hint err">${esc(e.message)}</div>`;
-      }
-    }
-
-    function fileMenu(e) {
+    function fileMenu(e, selectedPaths) {
       if (!window.GitCtx) return;
-      const paths = [...state.selectedFiles];
+      const paths = selectedPaths || [];
       if (!paths.length) return;
       const single = paths.length === 1;
       const items = [];
       if (single) {
-        items.push({ label: "查看此文件历史", run: () => setPath(paths[0]) });
         items.push({ label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(paths[0]) });
+        items.push(null);
+        items.push({ label: "查看此文件历史", run: () => setPath(paths[0]) });
         items.push({ label: "打开所在文件夹", run: () => openFolder(paths[0]) });
         items.push(null);
       }
@@ -895,19 +886,12 @@
 
     async function select(hash) {
       const token = ++state.selectToken;
-      state.hunkToken++;
       state.selected = hash;
       state.files = [];
-      state.selectedFiles.clear();
-      state.fileAnchor = null;
-      destroyHunks();
+      fileHunks.clear();
       body.querySelectorAll(".commit-row").forEach((r) => r.classList.toggle("selected", r.getAttribute("data-hash") === hash));
       const meta = $("commit-meta");
-      const files = $("commit-files");
-      const diff = $("commit-diff");
       meta.innerHTML = `<div class="hint">加载中…</div>`;
-      files.replaceChildren();
-      diff.innerHTML = `<div class="hint">选择文件查看改动块</div>`;
       try {
         const d = await get("/api/commit", { repo, hash });
         if (token !== state.selectToken || state.selected !== hash) return;
@@ -962,12 +946,7 @@
           openMetaMenu(e, d, message);
         };
         state.files = d.files || [];
-        if (state.files.length) {
-          state.selectedFiles.add(state.files[0].path);
-          state.fileAnchor = state.files[0].path;
-        }
-        renderFileList();
-        await showHunks();
+        await fileHunks.setFiles(state.files);
       } catch (e) {
         if (token !== state.selectToken) return;
         meta.innerHTML = `<div class="hint err">${esc(e.message)}</div>`;
@@ -1065,7 +1044,7 @@
       post("/api/merge", { repo, branch: hash }).then((r) => {
         if (r.status === "conflicts") {
           const bodyEl = document.createElement("div");
-          bodyEl.innerHTML = `<p>合并暂停，以下文件有冲突：</p><ul>${(r.conflicts || []).map((x) => `<li><code>${esc(x)}</code></li>`).join("")}</ul><p class="hint">在文件管理里打开冲突文件，解决后暂存并提交；或中止合并。</p>`;
+          bodyEl.innerHTML = `<p>合并暂停，以下文件有冲突：</p><ul>${(r.conflicts || []).map((x) => `<li><code>${esc(x)}</code></li>`).join("")}</ul><p class="hint">在文件管理里打开冲突文件处理；或中止合并。</p>`;
           window.GitWeb.showModal({
             title: "合并有冲突",
             body: bodyEl,
@@ -1132,7 +1111,7 @@
       body.appendChild(hint);
 
       const modal = GitWeb.showModal({
-        title: "创建标签（自动联动）",
+        title: "创建标签（自动同步）",
         body,
         actions: [],
         locked: true,
@@ -1215,7 +1194,7 @@
         showError(
           "推送失败",
           error.message,
-          `继续创建会跳过 ${remote}，保留本地和已推送的远程；回滚会删除本地标签和本次已推送的远程。不想自动联动，可在标签菜单切换为「也显示远程标签」。`,
+          `继续创建会跳过 ${remote}，保留本地和已推送的远程；回滚会删除本地标签和本次已推送的远程。不想让本地和远程标签保持一致，可在标签菜单切回「也显示远程标签」。`,
         );
         setActions([
           { label: "继续创建", kind: "primary", onClick: () => resolve("continue") },
@@ -1321,14 +1300,14 @@
       note.className = "dialog-note";
       note.textContent = "填写说明会创建附注标签；留空创建轻量标签。标签名是标题，说明里可以写长句。";
       if (isSyncTagMode()) {
-        note.textContent += " 自动联动已开启：创建后会推送到包含该提交的远程。";
+        note.textContent += " 本地和远程标签自动保持一致已开启：创建后会推送到包含该提交的远程。";
       }
       const error = document.createElement("div");
       error.className = "dialog-note push-error";
       error.hidden = true;
       body.append(nameField, msgField, note, error);
       const result = await window.GitWeb.dialog({
-        title: isSyncTagMode() ? "在此打标签（自动联动）" : "在此打标签",
+        title: isSyncTagMode() ? "在此打标签（自动同步）" : "在此打标签",
         body,
         actions: [
           { label: "取消", value: null },
@@ -1453,13 +1432,14 @@
     window.addEventListener("resize", onWindowResize);
 
     root.__refresh = () => { updateChips(); return reset(); };
+    root.__refreshQuiet = () => refreshQuiet();
     root.__setPath = (path) => { setPath(path); };
     root.__focusRef = (hash, name) => focusRef(hash, name);
     root.__clearFilters = () => clearFilters();
     root.__destroy = () => {
       clearTimeout(timer);
       window.removeEventListener("resize", onWindowResize);
-      destroyHunks();
+      fileHunks.destroy();
     };
 
     state.initialLoad = reset();

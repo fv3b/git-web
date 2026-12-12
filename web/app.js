@@ -24,10 +24,12 @@
   let mountedRepo = null;
   let worktreeEl = null;
   let gitEl = null;
+  let leaveGuard = null;
+  function setLeaveGuard(fn) { leaveGuard = typeof fn === "function" ? fn : null; }
   window.GitWeb = {
     state, navigate, toast, refreshRepo, setDirty, showModal, hideModal,
     dialog, confirm: confirmDialog, prompt: promptDialog, runTaskDialog,
-    showRemoteUrls,
+    showRemoteUrls, setLeaveGuard,
     setGitLocation, refreshWorktree, openInWorktree,
     getTheme, setTheme: (theme) => applyTheme(theme, { persist: true }),
     mergeMoves,
@@ -235,9 +237,21 @@
       const detail = document.createElement("span");
       detail.textContent = err && err.message ? err.message : String(err || "未知错误");
       errBox.append(title, detail);
-      renderModalActions(modal && modal.actions, [
-        { label: "关闭", onClick: () => hideModal(true) },
-      ]);
+      const raw = err && err.detail ? String(err.detail).trim() : "";
+      if (raw) {
+        const more = document.createElement("details");
+        more.className = "task-detail";
+        const summary = document.createElement("summary");
+        summary.textContent = "技术详情";
+        const pre = document.createElement("pre");
+        pre.textContent = raw;
+        more.append(summary, pre);
+        errBox.appendChild(more);
+      }
+      const failActions = typeof o.failActions === "function" ? o.failActions(err) : o.failActions;
+      const actions = Array.isArray(failActions) ? failActions.slice() : [];
+      actions.push({ label: "关闭", onClick: () => hideModal(true) });
+      renderModalActions(modal && modal.actions, actions);
       setTimeout(() => {
         const first = modal && modal.actions && modal.actions.querySelector("button");
         if (first) first.focus();
@@ -335,15 +349,23 @@
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { hideModal(); return; }
     if (e.key === "Enter" && modalResolve) {
+      const target = e.target;
+      if (target && (target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       const primary = $("modal-box").querySelector(".modal-actions .btn.primary, .modal-actions .btn.danger");
       if (primary) { e.preventDefault(); primary.click(); }
     }
   });
 
   function setViewButtons() {
-    document.querySelectorAll("[data-view]").forEach((b) => {
-      b.classList.toggle("on", b.getAttribute("data-view") === state.view);
-    });
+    const btn = $("btn-view-switch");
+    const label = $("view-switch-label");
+    if (!btn || !label) return;
+    const isGit = state.view === "git";
+    const current = isGit ? "Git 管理" : "文件管理";
+    const next = isGit ? "文件管理" : "Git 管理";
+    label.textContent = current;
+    btn.title = `当前：${current}；点击切换到 ${next}`;
+    btn.setAttribute("aria-label", btn.title);
   }
 
   function writeUrl() {
@@ -360,30 +382,19 @@
     history.replaceState(null, "", url);
   }
 
-  function navigate(patch) {
+  async function navigate(patch) {
+    if (leaveGuard) {
+      const leavingView = patch.view !== undefined && patch.view !== state.view;
+      const leavingRepo = patch.repo !== undefined && patch.repo !== state.repo;
+      if (leavingView || leavingRepo) {
+        const ok = await leaveGuard();
+        if (!ok) return false;
+      }
+    }
     Object.assign(state, patch);
     writeUrl();
     render();
-  }
-
-  function setGitLocation(tab, path) {
-    state.view = "git";
-    state.tab = ["status", "history", "stash"].includes(tab) ? tab : "status";
-    if (state.tab === "history") {
-      if (path !== undefined) state.path = path || "";
-    } else {
-      state.path = "";
-    }
-    writeUrl();
-    setViewButtons();
-  }
-
-  function setDirty(dirty) {
-    const el = $("repo-dirty");
-    if (el) {
-      el.textContent = dirty ? "● 未保存" : "";
-      el.classList.toggle("on", !!dirty);
-    }
+    return true;
   }
 
   // The desktop app registers the `gitweb:` scheme.  A link is the stable
@@ -504,6 +515,26 @@
         { label: "关闭", onClick: () => hideModal() },
       ],
     });
+  }
+
+  function setGitLocation(tab, path) {
+    state.view = "git";
+    state.tab = ["status", "history", "stash"].includes(tab) ? tab : "status";
+    if (state.tab === "history") {
+      if (path !== undefined) state.path = path || "";
+    } else {
+      state.path = "";
+    }
+    writeUrl();
+    setViewButtons();
+  }
+
+  function setDirty(dirty) {
+    const el = $("repo-dirty");
+    if (el) {
+      el.textContent = dirty ? "● 未保存" : "";
+      el.classList.toggle("on", !!dirty);
+    }
   }
 
   function recent() {
@@ -748,6 +779,9 @@
     }
     worktreeEl.classList.toggle("hidden", state.view !== "worktree");
     if (gitEl) gitEl.classList.toggle("hidden", state.view !== "git");
+    if (state.view === "git" && gitEl && window.GitManage.onActivate) {
+      window.GitManage.onActivate(gitEl);
+    }
     if (state.view === "worktree") window.GitWorktree.refresh(worktreeEl);
   }
 
@@ -755,12 +789,20 @@
     if (worktreeEl && window.GitWorktree) window.GitWorktree.refresh(worktreeEl);
   }
 
-  async function openInWorktree(path) {
+  async function openInWorktree(pathOrPaths) {
+    const paths = [...new Set((Array.isArray(pathOrPaths) ? pathOrPaths : [pathOrPaths]).filter(Boolean))];
+    if (!paths.length) return;
+    if (leaveGuard) {
+      const ok = await leaveGuard();
+      if (!ok) return;
+    }
     state.view = "worktree";
     state.path = "";
     writeUrl();
     await render();
-    if (worktreeEl && worktreeEl.__open) worktreeEl.__open(path);
+    if (!worktreeEl) return;
+    if (paths.length > 1 && worktreeEl.__openMany) await worktreeEl.__openMany(paths);
+    else if (worktreeEl.__open) worktreeEl.__open(paths[0]);
   }
 
   $("btn-home").onclick = () => navigate({ repo: "", view: "worktree", tab: "status", path: "" });
@@ -774,12 +816,12 @@
       const on = mergeMoves();
       GitCtx.menu(e, [
         {
-          label: `${on ? "✓ " : "　"}移动合并为一条`,
+          label: `${on ? "✓ " : "　"}移动/重命名文件只显示一条「移动」`,
+          hint: {
+            title: "移动/重命名文件只显示一条「移动」",
+            body: "Git 会把一次移动或重命名记成两条变更：删除旧路径、新增新路径。\n开：把这两条合成一条「移动」，列表里显示移动后的文件名，状态标为「移动」；暂存/取消暂存一次完成。\n关：按 Git 原样显示「删除旧文件」和「新增新文件」两条，取消暂存要点两次。\n只影响改动列表怎么显示，不影响提交历史。",
+          },
           run: () => setMergeMoves(!on),
-        },
-        {
-          label: on ? "取消暂存：一次完成" : "取消暂存：和 SourceTree 一样两次",
-          disabled: true,
         },
       ]);
     };
@@ -799,13 +841,10 @@
       ]);
     });
   }
-  document.querySelectorAll("[data-view]").forEach((b) => {
-    b.onclick = () => {
-      const view = b.getAttribute("data-view");
-      if (view === "git") navigate({ view: "git", tab: state.tab || "status", path: "" });
-      else navigate({ view: "worktree", path: "" });
-    };
-  });
+  $("btn-view-switch").onclick = () => {
+    if (state.view === "git") navigate({ view: "worktree", path: "" });
+    else navigate({ view: "git", tab: state.tab || "status", path: "" });
+  };
 
   initTheme();
   if (state.repo) writeUrl();

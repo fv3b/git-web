@@ -18,7 +18,8 @@
       stagedH: window.GitSplit ? GitSplit.num(LS_H, 38) : 38,
       commitH: window.GitSplit ? GitSplit.num("git-web.statusCommitH", 76) : 76,
       hunks: null, hunkToken: 0, refreshToken: 0, generating: false,
-      pendingCommit: null,
+      pendingCommit: null, editor: null, editPath: "", editKey: "",
+      editDirty: false, leavePromise: null, savingForLeave: false,
     };
     const currentInfo = () => (window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {};
 
@@ -107,7 +108,10 @@
     }
 
     function selectedItems() {
-      return [...state.sel.entries()].map(([key, item]) => ({ key, ...item }));
+      return [...state.sel.entries()].map(([key, item]) => {
+        const row = findRow(item);
+        return row ? { key, section: item.section, ...row } : { key, ...item };
+      });
     }
 
     function findRow(item) {
@@ -126,29 +130,40 @@
     function rowEl(f, section) {
       const key = rowKey(f, section);
       const row = document.createElement("div");
-      row.className = "status-file-row" + (state.sel.has(key) ? " on" : "");
+      row.className = "status-file-row" + (state.sel.has(key) ? " on" : "") +
+        (f.conflict ? " conflict-row" : "") + (f.resolved ? " resolved-conflict" : "");
       row.draggable = true;
       row.title = f.old_path ? `${f.old_path} → ${f.path}` : f.path;
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
-      row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}
+      const addTitle = section === "staged"
+        ? "取消暂存"
+        : (f.conflict && !f.resolved ? "标记冲突已解决" : (f.resolved ? "暂存已解决的冲突" : "暂存"));
+      const pending = f.resolved && section !== "staged" ? window.GitBadges.pendingBadge() : "";
+      const markBtn = !!(f.conflict && !f.resolved);
+      row.innerHTML = `${window.GitBadges.statusBadge(f.status || "M")}${pending}
         <span class="status-file-name"><span class="sname">${esc(name)}</span><span class="status-file-dir">${esc(dir)}</span>${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}</span>
-        <button class="mini" title="${section === "staged" ? "取消暂存" : "暂存"}">${section === "staged" ? "−" : "＋"}</button>`;
-      row.onclick = (e) => {
+        <button class="mini${markBtn ? " mark" : ""}" title="${addTitle}">${section === "staged" ? "−" : (markBtn ? "⚑" : "＋")}</button>`;
+      row.onclick = async (e) => {
         if (e.target.closest("button")) return;
-        selectRow(f, section, e);
+        await selectRow(f, section, e);
       };
       row.querySelector("button").onclick = (e) => {
         e.stopPropagation();
-        move(f, section === "staged" ? "unstage" : "stage");
+        if (section === "staged") move(f, "unstage");
+        else if (f.conflict && !f.resolved) markResolved([f.path], { confirm: true });
+        else move(f, "stage");
       };
       row.addEventListener("dragstart", (e) => {
         e.dataTransfer.setData("text/plain", JSON.stringify({ path: f.path, section }));
         e.dataTransfer.effectAllowed = "move";
       });
-      row.oncontextmenu = (e) => {
+      row.oncontextmenu = async (e) => {
         e.preventDefault();
-        if (!state.sel.has(key)) selectRow(f, section, null);
+        if (!state.sel.has(key)) {
+          const ok = await selectRow(f, section, null);
+          if (!ok) return;
+        }
         fileMenu(e);
       };
       return row;
@@ -200,15 +215,24 @@
       if (!unstaged.length) $("unstaged-list").innerHTML = `<div class="hint pad">没有未暂存文件</div>`;
       $("staged-count").textContent = staged.length ? `${staged.length} 个` : "";
       $("unstaged-count").textContent = unstaged.length ? `${unstaged.length} 个` : "";
-      $("status-summary").textContent = `${state.staged.length} 已暂存 · ${state.unstaged.length} 未暂存`;
+      const conflictN = state.unstaged.filter((f) => f.conflict).length;
+      const pendingN = state.unstaged.filter((f) => f.conflict && f.resolved).length;
+      const unresolvedN = conflictN - pendingN;
+      $("status-summary").innerHTML = `${state.staged.length} 已暂存 · ${state.unstaged.length - conflictN} 未暂存` +
+        (unresolvedN ? ` · <span class="conflict-count">${unresolvedN} 冲突</span>` : "") +
+        (pendingN ? ` · <span class="pending-count">${pendingN} 已解决待暂存</span>` : "");
       $("staged-check").checked = state.staged.length > 0 && staged.length === state.staged.length;
       $("unstaged-check").checked = false;
       refreshCommitUi();
       if (opts.onCount) opts.onCount(dirtyCount());
     }
 
-    function selectRow(f, section, e, silent) {
+    async function selectRow(f, section, e, silent) {
       const key = rowKey(f, section);
+      if (state.editor) {
+        if (state.editKey === key) return true;
+        if (!(await confirmLeaveEdit())) return false;
+      }
       const order = rowsFor(section).map((x) => rowKey(x, section));
       if (e && e.shiftKey && state.anchorKey) {
         const a = order.indexOf(state.anchorKey);
@@ -236,6 +260,7 @@
       if (!state.sel.size) state.anchorKey = null;
       renderLists();
       if (!silent) renderHunks();
+      return true;
     }
 
     async function refresh() {
@@ -248,8 +273,11 @@
         if (token !== state.refreshToken) return;
         state.staged = st.staged || [];
         state.conflicts = st.conflicts || [];
+        const resolved = new Set(st.resolved_conflicts || []);
         state.unstaged = (st.unstaged || []).concat(
-          state.conflicts.map((path) => ({ path, status: "C", conflict: true }))
+          state.conflicts.map((path) => ({
+            path, status: "C", conflict: true, resolved: resolved.has(path),
+          }))
         );
         const valid = new Set();
         for (const f of state.staged) valid.add(rowKey(f, "staged"));
@@ -260,7 +288,7 @@
           else if (state.unstaged[0]) state.sel.set(rowKey(state.unstaged[0], "unstaged"), { path: state.unstaged[0].path, section: "unstaged" });
         }
         renderLists();
-        await renderHunks();
+        if (!state.editor) await renderHunks();
       } catch (e) {
         if (token !== state.refreshToken) return;
         $("status-diff").innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
@@ -268,6 +296,7 @@
     }
 
     async function renderHunks() {
+      if (state.editor) return;
       const host = $("status-diff");
       const items = selectedItems().sort((a, b) => {
         if (a.section !== b.section) return a.section === "staged" ? -1 : 1;
@@ -297,7 +326,9 @@
             path: f.path,
             old_path: f.old_path || "",
             status: f.status || "M",
-            mode: item.section === "staged" ? "unstage" : "stage",
+            mode: item.section === "staged" ? "unstage" : (f.conflict ? "conflict" : "stage"),
+            conflict: !!f.conflict,
+            resolved: !!f.resolved,
             binary: !!d.binary,
             hunks: d.hunks || [],
             old_size: d.old_size,
@@ -312,16 +343,251 @@
             new_url: blobUrl("new"),
           };
         }));
-        if (token !== state.hunkToken) return;
+        if (token !== state.hunkToken || state.editor) return;
         const list = groups.filter(Boolean);
         if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
         host.innerHTML = "";
         state.hunks = window.GitHunks.mount(host, list, {
           onAction: hunkAction,
+          onGroupAction: hunkGroupAction,
+          onEditGroup: (group) => beginEdit(group.path),
         });
       } catch (e) {
         if (token !== state.hunkToken) return;
         host.innerHTML = `<div class="hint err pad">${esc(e.message)}</div>`;
+      }
+    }
+
+    function renderEditor(path) {
+      const host = $("status-diff");
+      if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
+      host.innerHTML = `
+        <div class="status-edit">
+          <div class="status-edit-bar">
+            <span class="status-edit-title" title="${esc(path)}">编辑 ${esc(path)}</span>
+            <span class="status-edit-dirty" id="status-edit-dirty"></span>
+            <span class="sp"></span>
+            <span class="hint">Ctrl/⌘+S 保存并退出</span>
+            <button class="btn tiny" id="status-edit-exit">退出编辑</button>
+          </div>
+          <div class="status-edit-host" id="status-edit-host"></div>
+        </div>`;
+      $("status-edit-exit").onclick = () => { requestExitEdit(); };
+      state.editor = window.GitEditor.mountEditor($("status-edit-host"), {
+        repo, path,
+        view: "all",
+        autoReveal: true,
+        onDirty: (dirty) => {
+          if (state.editPath !== path) return;
+          state.editDirty = !!dirty;
+          const dot = $("status-edit-dirty");
+          if (dot) dot.textContent = state.editDirty ? "● 未保存" : "";
+        },
+        onState: (msg) => {
+          if (state.editPath !== path) return;
+          if (msg.type === "saved" && !state.savingForLeave) {
+            setTimeout(() => {
+              if (state.editor && state.editPath === path) {
+                finishEdit({
+                  refresh: true,
+                  toast: "已保存",
+                });
+              }
+            }, 0);
+          }
+        },
+        onError: (message) => window.GitWeb.toast(message, "err"),
+      });
+    }
+
+    async function beginEdit(path) {
+      const f = state.unstaged.find((x) => x.path === path);
+      if (!f) return;
+      const key = rowKey(f, "unstaged");
+      if (state.editor && state.editKey === key) return;
+      if (!(await confirmLeaveEdit())) return;
+      if (state.editor) return;
+      state.editKey = key;
+      state.editPath = path;
+      state.editDirty = false;
+      state.sel.clear();
+      state.sel.set(key, { path, section: "unstaged" });
+      state.anchorKey = key;
+      renderLists();
+      renderEditor(path);
+    }
+
+    function finishEdit(options) {
+      const o = options || {};
+      if (!state.editor && !state.editPath) return;
+      const editor = state.editor;
+      state.editor = null;
+      state.editPath = "";
+      state.editKey = "";
+      state.editDirty = false;
+      state.leavePromise = null;
+      state.savingForLeave = false;
+      if (editor) editor.destroy();
+      if (o.refresh) {
+        refresh().catch((e) => window.GitWeb.toast("刷新失败：" + e.message, "err"));
+      } else {
+        renderHunks();
+      }
+      if (o.toast) window.GitWeb.toast(o.toast);
+    }
+
+    async function requestExitEdit() {
+      if (!(await confirmLeaveEdit())) return;
+      if (state.editor) finishEdit();
+    }
+
+    function confirmLeaveEdit() {
+      if (!state.editor) return Promise.resolve(true);
+      if (!state.editDirty) { finishEdit(); return Promise.resolve(true); }
+      if (state.leavePromise) return state.leavePromise;
+      const path = state.editPath;
+      state.leavePromise = (async () => {
+        const body = document.createElement("p");
+        body.className = "dialog-text";
+        body.textContent = `文件 ${path} 还有未保存的修改。要先保存吗？`;
+        const choice = await window.GitWeb.dialog({
+          title: "未保存的修改",
+          body,
+          actions: [
+            { label: "取消", value: "cancel" },
+            { label: "不保存", value: "discard", kind: "danger" },
+            { label: "保存并继续", value: "save", kind: "primary" },
+          ],
+        });
+        if (choice === "discard") { finishEdit(); return true; }
+        if (choice !== "save") return false;
+        const editor = state.editor;
+        if (!editor || !editor.saveAndWait) {
+          window.GitWeb.toast("保存组件未就绪，已留在编辑状态", "err");
+          return false;
+        }
+        const ok = await (async () => {
+          state.savingForLeave = true;
+          try { return await editor.saveAndWait(); }
+          finally { state.savingForLeave = false; }
+        })();
+        if (!ok) {
+          window.GitWeb.toast("保存未完成，已留在编辑状态", "err");
+          return false;
+        }
+        finishEdit();
+        return true;
+      })().finally(() => { state.leavePromise = null; });
+      return state.leavePromise;
+    }
+
+    async function hasConflictMarkers(path) {
+      try {
+        const r = await get("/api/file", { repo, path });
+        return typeof r.text === "string" &&
+          /^(?:<{7}(?: |$)|={7}$|\|{7}(?: |$)|>{7}(?: |$))/m.test(r.text);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function confirmConflictMarkers(paths) {
+      const hits = [];
+      for (const path of paths) {
+        if (await hasConflictMarkers(path)) hits.push(path);
+      }
+      if (!hits.length) return true;
+      const label = hits.length === 1 ? hits[0] : `${hits.length} 个文件`;
+      return !!(await window.GitWeb.confirm(
+        "还有冲突标记",
+        `${label} 里还留着 <<<<<<< / ======= / >>>>>>> 冲突标记。暂存后这些标记会一起提交，确定继续？`,
+        { okLabel: "仍然暂存", danger: true },
+      ));
+    }
+
+    async function markResolved(paths, options) {
+      const o = options || {};
+      if (!paths.length) return false;
+      if (o.confirm) {
+        const label = paths.length === 1 ? paths[0] : `${paths.length} 个文件`;
+        if (!(await window.GitWeb.confirm(
+          "标记冲突已解决",
+          `把 ${label} 标记为冲突已解决？`,
+          { okLabel: "标记已解决" },
+        ))) return false;
+      }
+      try {
+        await post("/api/resolve-conflict", { repo, paths, resolved: true });
+        window.GitWeb.toast("已标记冲突已解决");
+        await refresh();
+        afterChange();
+        return true;
+      } catch (e) {
+        window.GitWeb.toast("标记冲突失败：" + e.message, "err");
+        return false;
+      }
+    }
+
+    async function unmarkResolved(paths) {
+      if (!paths.length) return;
+      try {
+        await post("/api/resolve-conflict", { repo, paths, resolved: false });
+        window.GitWeb.toast("已取消“冲突已解决”标记");
+        await refresh();
+        afterChange();
+      } catch (e) {
+        window.GitWeb.toast("取消标记失败：" + e.message, "err");
+      }
+    }
+
+    async function stagePaths(paths, markerPaths) {
+      if (!paths.length) return false;
+      if (markerPaths && markerPaths.length && !(await confirmConflictMarkers(markerPaths))) return false;
+      try {
+        await post("/api/stage", {
+          repo, paths, mode: "stage",
+          merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+        });
+        window.GitWeb.toast(markerPaths && markerPaths.length ? "已暂存已解决的冲突" : "已暂存");
+        await refresh();
+        afterChange();
+        return true;
+      } catch (e) {
+        window.GitWeb.toast("暂存失败：" + e.message, "err");
+        return false;
+      }
+    }
+
+    async function hunkGroupAction(group, action) {
+      if (action === "resolve") {
+        await markResolved([group.path]);
+        return;
+      }
+      if (action === "stage-resolved") {
+        await stagePaths([group.path], [group.path]);
+        return;
+      }
+      if (action === "unmark") {
+        await unmarkResolved([group.path]);
+        return;
+      }
+      if (action === "reset") {
+        if (!(await window.GitWeb.confirm(
+          "还原冲突",
+          `丢弃 ${group.path} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`,
+          { okLabel: "还原冲突", danger: true },
+        ))) return;
+        try {
+          await post("/api/discard", {
+            repo, paths: [group.path], confirm: true,
+            merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
+          });
+          window.GitWeb.toast("已恢复冲突标记");
+          await refresh();
+          afterChange();
+        } catch (e) {
+          window.GitWeb.toast("还原冲突失败：" + e.message, "err");
+        }
       }
     }
 
@@ -331,9 +597,15 @@
         if (!(await window.GitWeb.confirm("丢弃改动", `丢弃 ${group.path} 中的这 ${n} 行改动？此操作不可撤销。`, { okLabel: "丢弃", danger: true }))) return;
       }
       try {
-        await post("/api/git-edit", { repo, path: group.path, action, old_lines: oldLines, new_lines: newLines });
+        const r = await post("/api/git-edit", { repo, path: group.path, action, old_lines: oldLines, new_lines: newLines });
+        if (action === "discard" && r.clean) {
+          dropPathsFromState([group.path], { unstagedOnly: true });
+        }
         window.GitWeb.toast(action === "stage" ? "已暂存改动" : action === "unstage" ? "已取消暂存" : "已丢弃改动");
         await refresh();
+        if (action === "discard") {
+          window.setTimeout(() => { refresh().catch(() => {}); }, 200);
+        }
         afterChange();
       } catch (e) {
         window.GitWeb.toast("操作失败：" + e.message, "err");
@@ -347,12 +619,35 @@
       const single = items.length === 1;
       const staged = items.filter((x) => x.section === "staged");
       const unstaged = items.filter((x) => x.section === "unstaged");
+      const conflicts = unstaged.filter((x) => x.conflict);
+      const unresolved = conflicts.filter((x) => !x.resolved);
+      const resolvedConflicts = conflicts.filter((x) => x.resolved);
+      const plain = unstaged.filter((x) => !x.conflict);
+      const stageable = plain.concat(resolvedConflicts);
+      const allConflict = unstaged.length > 0 && conflicts.length === unstaged.length;
       const allPaths = [...new Set(items.map((x) => x.path))];
-      const menu = [];
-      if (unstaged.length) {
+      const menu = [{
+        label: single ? "在文件管理中打开" : `在文件管理中打开选中的 ${allPaths.length} 个文件`,
+        run: () => opts.onOpenFile && opts.onOpenFile(allPaths),
+      }, null];
+      if (unresolved.length) {
+        const paths = [...new Set(unresolved.map((x) => x.path))];
         menu.push({
-          label: unstaged.length > 1 ? `暂存选中的 ${unstaged.length} 个文件` : "暂存",
-          run: () => moveMany(unstaged, "stage"),
+          label: paths.length > 1 ? `标记选中的 ${paths.length} 个冲突为已解决` : "标记冲突已解决",
+          run: () => markResolved(paths),
+        });
+      }
+      if (stageable.length) {
+        menu.push({
+          label: stageable.length > 1 ? `暂存选中的 ${stageable.length} 个文件` : "暂存",
+          run: () => moveMany(stageable, "stage"),
+        });
+      }
+      if (resolvedConflicts.length) {
+        const paths = [...new Set(resolvedConflicts.map((x) => x.path))];
+        menu.push({
+          label: paths.length > 1 ? `取消选中的 ${paths.length} 个“已解决”标记` : "取消“已解决”标记",
+          run: () => unmarkResolved(paths),
         });
       }
       if (staged.length) {
@@ -363,16 +658,17 @@
       }
       if (unstaged.length) {
         const one = unstaged.length === 1 ? findRow(unstaged[0]) : null;
-        const label = one && one.merged
-          ? "丢弃这次移动…"
-          : (unstaged.length > 1 ? `丢弃选中的 ${unstaged.length} 个文件的改动…` : "丢弃文件改动…");
+        const label = allConflict
+          ? (unstaged.length > 1 ? `还原选中的 ${unstaged.length} 个冲突标记…` : "还原冲突标记…")
+          : (one && one.merged
+            ? "丢弃这次移动…"
+            : (unstaged.length > 1 ? `丢弃选中的 ${unstaged.length} 个文件的改动…` : "丢弃文件改动…"));
         menu.push({ label, danger: true, run: () => discardFiles(unstaged) });
       }
       menu.push(null);
       if (single) {
         const p = allPaths[0];
         menu.push({ label: "查看文件历史", run: () => opts.onOpenHistory && opts.onOpenHistory(p) });
-        menu.push({ label: "在文件管理中打开", run: () => opts.onOpenFile && opts.onOpenFile(p) });
         menu.push({ label: "打开所在文件夹", run: () => openFolder(p) });
         menu.push(null);
       }
@@ -386,6 +682,11 @@
     }
 
     async function move(f, mode) {
+      if (mode === "stage") {
+        if (f.conflict && !f.resolved) { await markResolved([f.path]); return; }
+        await stagePaths([f.path], f.conflict ? [f.path] : []);
+        return;
+      }
       try {
         await post("/api/stage", {
           repo, paths: [f.path], mode,
@@ -399,6 +700,16 @@
     async function moveMany(items, mode) {
       const paths = [...new Set(items.map((x) => x.path))];
       if (!paths.length) return;
+      if (mode === "stage") {
+        const unresolved = items.filter((x) => x.conflict && !x.resolved);
+        if (unresolved.length) {
+          window.GitWeb.toast(`有 ${unresolved.length} 个冲突未标记解决，请先标记再暂存`, "err");
+          return;
+        }
+        const conflicts = items.filter((x) => x.conflict).map((x) => x.path);
+        await stagePaths(paths, [...new Set(conflicts)]);
+        return;
+      }
       try {
         await post("/api/stage", {
           repo, paths, mode,
@@ -409,26 +720,50 @@
       } catch (e) { window.GitWeb.toast(e.message, "err"); }
     }
 
+    function dropPathsFromState(paths, options) {
+      const o = options || {};
+      if (!paths || !paths.length) return;
+      const drop = new Set(paths);
+      state.staged = state.staged.filter((f) => !drop.has(f.path));
+      state.unstaged = state.unstaged.filter((f) => !drop.has(f.path));
+      if (!o.unstagedOnly) state.conflicts = state.conflicts.filter((p) => !drop.has(p));
+      for (const key of [...state.sel.keys()]) {
+        const item = state.sel.get(key);
+        if (item && drop.has(item.path)) state.sel.delete(key);
+      }
+      renderLists();
+      if (!state.editor) renderHunks();
+    }
+
     async function discardFiles(items) {
       const paths = [...new Set(items.map((x) => x.path))];
       if (!paths.length) return;
       const only = items.length === 1 ? findRow(items[0]) : null;
       const merged = !!(only && (only.merged || only.old_path));
+      const allConflict = items.every((x) => x.conflict);
       const label = paths.length === 1 ? paths[0] : `${paths.length} 个文件`;
-      const title = merged ? "丢弃这次移动" : "丢弃文件改动";
-      const message = merged
-        ? `恢复 ${only.old_path}，并删除 ${only.path}？这个移动会消失。`
-        : `丢弃 ${label} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`;
-      if (!(await window.GitWeb.confirm(title, message, { okLabel: merged ? "丢弃移动" : "丢弃", danger: true }))) return;
+      const title = allConflict ? "还原冲突标记" : (merged ? "丢弃这次移动" : "丢弃文件改动");
+      const message = allConflict
+        ? `丢弃 ${label} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`
+        : merged
+          ? `恢复 ${only.old_path}，并删除 ${only.path}？这个移动会消失。`
+          : `丢弃 ${label} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`;
+      if (!(await window.GitWeb.confirm(title, message, { okLabel: allConflict ? "还原冲突" : (merged ? "丢弃移动" : "丢弃"), danger: true }))) return;
+      // Remove cleanable rows immediately so the list never waits on the
+      // Git round-trip (and a stale status response cannot leave them behind).
+      dropPathsFromState([...new Set(items.filter((x) => !x.conflict).map((x) => x.path))]);
       try {
-        await post("/api/discard", {
+        const r = await post("/api/discard", {
           repo, paths, confirm: true,
           merge_moves: merged ? 1 : (window.GitWeb.mergeMoves() ? 1 : 0),
         });
+        dropPathsFromState(r.clean || []);
         window.GitWeb.toast("已丢弃 " + label);
         await refresh();
+        window.setTimeout(() => { refresh().catch(() => {}); }, 200);
         afterChange();
       } catch (e) {
+        await refresh();
         window.GitWeb.toast("丢弃失败：" + e.message, "err");
       }
     }
@@ -442,6 +777,18 @@
 
     async function all(mode, paths) {
       if (!paths.length) return;
+      if (mode === "stage") {
+        const wanted = new Set(paths);
+        const rows = state.unstaged.filter((x) => wanted.has(x.path));
+        const unresolved = rows.filter((x) => x.conflict && !x.resolved);
+        if (unresolved.length) {
+          window.GitWeb.toast(`选中的文件里有 ${unresolved.length} 个冲突未标记解决，请先标记再暂存`, "err");
+          return;
+        }
+        const conflicts = rows.filter((x) => x.conflict).map((x) => x.path);
+        await stagePaths(paths, [...new Set(conflicts)]);
+        return;
+      }
       try {
         await post("/api/stage", {
           repo, paths, mode,
@@ -561,6 +908,7 @@
               });
             } catch (e) {
               e.phase = "push";
+              if (opts.onRemoteFailed) opts.onRemoteFailed();
               try { await refresh(); } catch (_) {}
               afterChange();
               throw e;
@@ -645,7 +993,10 @@
         try {
           const data = JSON.parse(e.dataTransfer.getData("text/plain"));
           if (!data.path) return;
-          if (id === "staged-pane" && data.section !== "staged") move({ path: data.path }, "stage");
+          if (id === "staged-pane" && data.section !== "staged") {
+            const row = state.unstaged.find((x) => x.path === data.path);
+            move(row || { path: data.path }, "stage");
+          }
           if (id === "unstaged-pane" && data.section !== "unstaged") move({ path: data.path }, "unstage");
         } catch (error) {}
       });
@@ -674,6 +1025,15 @@
 
     root.__refresh = async () => { await refresh(); loadRefs(); };
     root.__focusMessage = () => { const t = $("status-message"); if (t) t.focus(); };
+    root.__leaveStatus = confirmLeaveEdit;
+    root.__hasUnsavedEdit = () => !!(state.editor && state.editDirty);
+    const onBeforeUnload = (e) => {
+      if (!state.editor || !state.editDirty) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    if (window.GitWeb && GitWeb.setLeaveGuard) GitWeb.setLeaveGuard(confirmLeaveEdit);
     const onFocus = () => { if (!root.classList.contains("hidden")) refresh(); };
     const onVisible = () => { if (!document.hidden) onFocus(); };
     window.addEventListener("focus", onFocus);
@@ -681,6 +1041,9 @@
     root.__destroy = () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (window.GitWeb && GitWeb.setLeaveGuard) GitWeb.setLeaveGuard(null);
+      if (state.editor) { state.editor.destroy(); state.editor = null; }
       if (state.hunks) { state.hunks.destroy(); state.hunks = null; }
     };
     loadRefs();

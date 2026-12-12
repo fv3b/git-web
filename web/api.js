@@ -25,6 +25,7 @@
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.code = data.code;
       err.status = res.status;
+      err.detail = data.detail || "";
       throw err;
     }
     return data;

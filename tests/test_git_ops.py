@@ -22,6 +22,16 @@ class GitOpsTests(unittest.TestCase):
             rows = {r["path"]: r for r in git_ops.tree(repo)}
             self.assertEqual(rows["a.txt"]["status"], "M")
             self.assertEqual(rows["b.txt"]["status"], "U")
+            self.assertTrue(rows["a.txt"]["exists"])
+            self.assertTrue(rows["b.txt"]["exists"])
+
+    def test_tree_marks_missing_deleted_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").unlink()
+            rows = {r["path"]: r for r in git_ops.tree(repo)}
+            self.assertEqual(rows["a.txt"]["status"], "D")
+            self.assertFalse(rows["a.txt"]["exists"])
 
     def test_status_separates_staged_and_unstaged(self):
         with tempfile.TemporaryDirectory() as td:
@@ -325,6 +335,9 @@ class GitOpsTests(unittest.TestCase):
     def test_file_hunks_marks_pure_deleted_lines_as_changed(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\ntwo\nthree\n", encoding="utf-8")
+            git(repo, "add", "a.txt")
+            git(repo, "commit", "-q", "-m", "three")
             (repo / "a.txt").write_text("one\n", encoding="utf-8")
             hunks = git_ops.file_hunks(repo, "a.txt", "unstaged")["hunks"]
             del_rows = [r for h in hunks for r in h["rows"] if r["type"] == "del"]
@@ -357,9 +370,12 @@ class GitOpsTests(unittest.TestCase):
     def test_open_folder_opens_parent_directory(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
-            with mock.patch.object(git_ops, "_open_in_file_manager") as opener:
+            with mock.patch.object(git_ops.os, "name", "nt"), \
+                    mock.patch.object(git_ops.os, "startfile", create=True) as start, \
+                    mock.patch.object(git_ops, "_activate_explorer_window") as activate:
                 got = git_ops.open_folder(repo, "a.txt")
-            opener.assert_called_once()
+            start.assert_called_once()
+            activate.assert_called_once_with(repo.resolve())
             self.assertEqual(Path(got["path"]), repo.resolve())
 
     def test_rename_file_supports_directories(self):
@@ -379,6 +395,20 @@ class GitOpsTests(unittest.TestCase):
             git_ops.discard_paths(repo, ["a.txt", "new.txt"])
             self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\ntwo\nthree\n")
             self.assertFalse((repo / "new.txt").exists())
+
+            (repo / "a.txt").write_text("changed again\n", encoding="utf-8")
+            result = git_ops.discard_paths(repo, ["a.txt"])
+            self.assertEqual(result["clean"], ["a.txt"])
+            self.assertEqual(git_ops.status(repo)["unstaged"], [])
+
+    def test_git_edit_discard_reports_when_file_becomes_clean(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").write_text("one\nTWO\nthree\n", encoding="utf-8")
+            result = git_ops.git_edit_lines(repo, "a.txt", "discard", [2], [2])
+            self.assertTrue(result["clean"])
+            self.assertEqual(git_ops.status(repo)["unstaged"], [])
+            self.assertEqual((repo / "a.txt").read_text(encoding="utf-8"), "one\ntwo\nthree\n")
 
     def test_repo_info_counts_unique_dirty_files(self):
         with tempfile.TemporaryDirectory() as td:
@@ -744,6 +774,187 @@ class GitOpsTests(unittest.TestCase):
             git_ops.delete_file(repo, "new.txt")
             self.assertFalse((repo / "new.txt").exists())
 
+    def test_delete_tracked_file_does_not_stage_deletion(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            git_ops.delete_file(repo, "a.txt")
+            self.assertFalse((repo / "a.txt").exists())
+            st = git_ops.status(repo)
+            self.assertEqual([x["path"] for x in st["staged"]], [])
+            self.assertIn("a.txt", [x["path"] for x in st["unstaged"]])
+            self.assertEqual(git_ops.git_index_content(repo, "a.txt"), "one\ntwo\nthree\n")
+
+    def test_deleted_file_reads_index_snapshot_and_restores(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").unlink()
+            snap = git_ops.read_file(repo, "a.txt")
+            self.assertTrue(snap["deleted"])
+            self.assertEqual(snap["source"], "index")
+            self.assertEqual(snap["text"], "one\ntwo\nthree\n")
+            saved = git_ops.save_file(repo, "a.txt", "one\ntwo\nthree\n")
+            self.assertTrue(saved["restored"])
+            self.assertTrue((repo / "a.txt").exists())
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"], [])
+            self.assertEqual(st["unstaged"], [])
+
+    def test_staged_deleted_file_reads_head_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "a.txt").unlink()
+            git(repo, "rm", "--cached", "a.txt")
+            snap = git_ops.read_file(repo, "a.txt")
+            self.assertTrue(snap["deleted"])
+            self.assertEqual(snap["source"], "head")
+            self.assertEqual(snap["text"], "one\ntwo\nthree\n")
+            git_ops.save_file(repo, "a.txt", "one\nTWO\nthree\n")
+            st = git_ops.status(repo)
+            self.assertIn("a.txt", [x["path"] for x in st["staged"]])
+            self.assertIn("a.txt", [x["path"] for x in st["unstaged"]])
+
+    def test_missing_untracked_file_cannot_be_read_or_saved(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.read_file(repo, "ghost.txt")
+            self.assertEqual(ctx.exception.status, 404)
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.save_file(repo, "ghost.txt", "x\n")
+            self.assertEqual(ctx.exception.status, 404)
+
+    def test_restore_deleted_file_under_deleted_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            pkg = repo / "pkg"
+            pkg.mkdir()
+            (pkg / "a.txt").write_bytes(b"pkg content\n")
+            git(repo, "add", "pkg")
+            git(repo, "commit", "-q", "-m", "pkg")
+            git_ops.delete_dir(repo, "pkg")
+            snap = git_ops.read_file(repo, "pkg/a.txt")
+            self.assertTrue(snap["deleted"])
+            self.assertEqual(snap["text"], "pkg content\n")
+            git_ops.save_file(repo, "pkg/a.txt", "pkg content\n")
+            self.assertTrue((pkg / "a.txt").exists())
+            st = git_ops.status(repo)
+            self.assertEqual(st["staged"], [])
+            self.assertEqual(st["unstaged"], [])
+
+    def test_deleted_image_blob_falls_back_to_snapshot(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            png = b"\x89PNG\r\n\x1a\n" + b"A" * 32
+            (repo / "img.png").write_bytes(png)
+            git(repo, "add", "img.png")
+            git(repo, "commit", "-q", "-m", "image")
+            (repo / "img.png").unlink()
+            data, mime = git_ops.read_blob(repo, "img.png", "new", mode="unstaged")
+            self.assertEqual(data, png)
+            self.assertEqual(mime, "image/png")
+
+    def test_delete_dir_recursive_and_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            pkg = repo / "pkg"
+            (pkg / "sub").mkdir(parents=True)
+            (pkg / "a.txt").write_text("a\n", encoding="utf-8")
+            (pkg / "sub" / "b.txt").write_text("b\n", encoding="utf-8")
+            git(repo, "add", "pkg")
+            git(repo, "commit", "-q", "-m", "pkg")
+            (pkg / "untracked.txt").write_text("u\n", encoding="utf-8")
+            (pkg / "empty").mkdir()
+            out = git_ops.delete_dir(repo, "pkg")
+            self.assertEqual(out["path"], "pkg")
+            self.assertEqual(out["tracked"], 2)
+            self.assertFalse(pkg.exists())
+            st = git_ops.status(repo)
+            self.assertEqual([x["path"] for x in st["staged"]], [])
+            self.assertEqual(
+                {x["path"] for x in st["unstaged"]},
+                {"pkg/a.txt", "pkg/sub/b.txt"},
+            )
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_dir(repo, ".")
+            self.assertEqual(ctx.exception.code, "cannot_delete_root")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.delete_dir(repo, "a.txt")
+            self.assertEqual(ctx.exception.code, "not_a_dir")
+            only = repo / "only-untracked"
+            only.mkdir()
+            (only / "x.txt").write_text("x\n", encoding="utf-8")
+            out = git_ops.delete_dir(repo, "only-untracked")
+            self.assertEqual(out["tracked"], 0)
+            self.assertFalse(only.exists())
+
+    def test_push_error_classification(self):
+        cases = [
+            ("! [rejected] main -> main (fetch first)\nerror: failed to push some refs",
+             "push_rejected", 409),
+            ("remote: error: GH006: Protected branch update failed",
+             "push_protected", 403),
+            ("fatal: Authentication failed for 'https://example.com/repo.git'",
+             "push_auth", 401),
+            ("fatal: unable to access 'https://example.com/': Could not resolve host: example.com",
+             "network_failed", 502),
+            ("fatal: unable to access 'https://example.com/': schannel: failed to receive handshake",
+             "network_failed", 502),
+        ]
+        for detail, code, status in cases:
+            exc = git_ops._classify_push_error(ApiError(400, "git_failed", detail))
+            self.assertEqual(exc.code, code, detail)
+            self.assertEqual(exc.status, status, detail)
+            self.assertEqual(exc.detail, detail)
+            self.assertNotEqual(exc.message, detail)
+
+    def test_pull_error_classification(self):
+        cases = [
+            ("fatal: Not possible to fast-forward, aborting.", "pull_diverged", 409),
+            ("error: Your local changes to the following files would be overwritten by merge:\n\ta.txt",
+             "pull_dirty", 409),
+            ("fatal: refusing to merge unrelated histories", "pull_unrelated", 409),
+            ("fatal: Authentication failed for 'https://example.com/repo.git'", "pull_auth", 401),
+            ("fatal: unable to access 'https://example.com/': Could not resolve host: example.com",
+             "network_failed", 502),
+        ]
+        for detail, code, status in cases:
+            exc = git_ops._classify_pull_error(ApiError(400, "git_failed", detail))
+            self.assertEqual(exc.code, code, detail)
+            self.assertEqual(exc.status, status, detail)
+            self.assertEqual(exc.detail, detail)
+            self.assertNotEqual(exc.message, detail)
+
+    def test_push_rejected_is_explained(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            remote = root / "remote.git"
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            repo = make_repo(root)
+            git(repo, "remote", "add", "origin", str(remote))
+            git(repo, "push", "-u", "origin", "main")
+
+            other = root / "other"
+            subprocess.run(
+                ["git", "clone", "-q", str(remote), str(other)],
+                check=True, capture_output=True, shell=False,
+            )
+            git(other, "config", "user.email", "other@example.com")
+            git(other, "config", "user.name", "Other User")
+            (other / "b.txt").write_text("remote\n", encoding="utf-8")
+            git(other, "add", "b.txt")
+            git(other, "commit", "-q", "-m", "remote change")
+            git(other, "push", "origin", "main")
+
+            (repo / "c.txt").write_text("local\n", encoding="utf-8")
+            git(repo, "add", "c.txt")
+            git(repo, "commit", "-q", "-m", "local change")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.push(repo, "origin", "main")
+            self.assertEqual(ctx.exception.code, "push_rejected")
+            self.assertIn("远端", ctx.exception.message)
+            self.assertIn("rejected", ctx.exception.detail)
+
     def test_set_upstream_validates_and_sets(self):
         with tempfile.TemporaryDirectory() as td:
             remote = Path(td) / "remote.git"
@@ -933,6 +1144,259 @@ class GitOpsTests(unittest.TestCase):
             with self.assertRaises(ApiError) as ctx:
                 git_ops.read_file(repo, "../outside")
             self.assertEqual(ctx.exception.code, "path_escape")
+
+    def test_search_repo_groups_and_scope(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "src").mkdir()
+            (repo / "src" / "app.js").write_text("const needle = 1\nconst other = 2\n", encoding="utf-8")
+            (repo / "src" / "util.js").write_text("needle()\nNEEDLE\n", encoding="utf-8")
+            (repo / "docs").mkdir()
+            (repo / "docs" / "readme.md").write_text("needle in docs\n", encoding="utf-8")
+            (repo / "scratch.txt").write_text("needle untracked\n", encoding="utf-8")
+            git(repo, "add", "src/app.js", "src/util.js", "docs/readme.md")
+            git(repo, "commit", "-q", "-m", "search fixtures")
+            (repo / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+            (repo / "ignored.txt").write_text("needle ignored\n", encoding="utf-8")
+
+            data = git_ops.search_repo(repo, "needle", untracked=False)
+            paths = {f["path"] for f in data["files"]}
+            self.assertIn("src/app.js", paths)
+            self.assertIn("src/util.js", paths)
+            self.assertIn("docs/readme.md", paths)
+            self.assertNotIn("scratch.txt", paths)
+            self.assertNotIn("ignored.txt", paths)
+
+            data = git_ops.search_repo(repo, "needle", untracked=True)
+            paths = {f["path"] for f in data["files"]}
+            self.assertIn("scratch.txt", paths)
+            self.assertNotIn("ignored.txt", paths)
+
+            data = git_ops.search_repo(repo, "needle", include="*.js", untracked=False)
+            paths = {f["path"] for f in data["files"]}
+            self.assertEqual(paths, {"src/app.js", "src/util.js"})
+
+            data = git_ops.search_repo(repo, "needle", include="*.js", exclude="src/util.js", untracked=False)
+            paths = {f["path"] for f in data["files"]}
+            self.assertEqual(paths, {"src/app.js"})
+
+            data = git_ops.search_repo(repo, "needle", case_sensitive=True, untracked=False)
+            util = next(f for f in data["files"] if f["path"] == "src/util.js")
+            self.assertEqual(len(util["matches"]), 1)
+            self.assertEqual(util["matches"][0]["line"], 1)
+
+            data = git_ops.search_repo(repo, r"needle\s*\(", regex=True, untracked=False)
+            paths = {f["path"] for f in data["files"]}
+            self.assertEqual(paths, {"src/util.js"})
+
+    def test_search_repo_no_match_and_bad_regex(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            self.assertEqual(git_ops.search_repo(repo, "no-such-text")["total"], 0)
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.search_repo(repo, "(", regex=True)
+            self.assertEqual(ctx.exception.code, "bad_regex")
+
+    def test_copy_file_and_directory(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "src").mkdir()
+            (repo / "src" / "a.txt").write_text("copy me\n", encoding="utf-8")
+            out = git_ops.copy_path(repo, "src/a.txt", "src/a-copy.txt")
+            self.assertEqual(out["path"], "src/a-copy.txt")
+            self.assertEqual((repo / "src" / "a-copy.txt").read_text(encoding="utf-8"), "copy me\n")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.copy_path(repo, "src/a.txt", "src/a-copy.txt")
+            self.assertEqual(ctx.exception.code, "path_exists")
+            out = git_ops.copy_path(repo, "src", "src-copy")
+            self.assertEqual(out["kind"], "dir")
+            self.assertTrue((repo / "src-copy" / "a.txt").is_file())
+
+    def test_edit_remote_tag_and_sync_tag(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            remote = root / "remote.git"
+            remote.mkdir()
+            git(remote, "init", "--bare", "-q")
+            repo = make_repo(root)
+            git(repo, "remote", "add", "origin", str(remote))
+            git(repo, "push", "-u", "origin", "main")
+            git(repo, "tag", "-a", "v1", "-m", "one")
+            git(repo, "push", "origin", "v1")
+
+            detail = git_ops.remote_tag_detail(repo, "origin", "v1")
+            self.assertTrue(detail["annotated"])
+            self.assertEqual(detail["message"], "one")
+
+            out = git_ops.edit_remote_tag(repo, "origin", "v1", "v2", "two")
+            self.assertTrue(out["renamed"])
+            remote_tags = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
+            self.assertIn("v2", remote_tags)
+            self.assertNotIn("v1", remote_tags)
+            self.assertIn("v1", git(repo, "tag").splitlines())
+
+            out = git_ops.edit_remote_tag(repo, "origin", "v2", "v2", "two changed")
+            self.assertFalse(out["renamed"])
+            detail = git_ops.remote_tag_detail(repo, "origin", "v2")
+            self.assertEqual(detail["message"], "two changed")
+
+            git(repo, "tag", "-a", "sync1", "-m", "sync one")
+            git(repo, "push", "origin", "sync1")
+            out = git_ops.edit_tag_sync(repo, "sync1", "sync2", "sync two")
+            self.assertTrue(out["renamed"])
+            local_tags = git(repo, "tag").splitlines()
+            self.assertIn("sync2", local_tags)
+            self.assertNotIn("sync1", local_tags)
+            remote_tags = git_ops.remote_tags(repo)["remotes"]["origin"]["tags"]
+            self.assertIn("sync2", remote_tags)
+            self.assertNotIn("sync1", remote_tags)
+            self.assertEqual(git_ops.tag_detail(repo, "sync2")["message"], "sync two")
+
+            out = git_ops.edit_tag_sync(repo, "sync2", "sync2", "sync two changed")
+            self.assertFalse(out["renamed"])
+            self.assertEqual(git_ops.tag_detail(repo, "sync2")["message"], "sync two changed")
+            self.assertEqual(
+                git_ops.remote_tag_detail(repo, "origin", "sync2")["message"],
+                "sync two changed",
+            )
+
+
+    def _make_conflict_repo(self, td: str, ours: str, theirs: str) -> Path:
+        repo = make_repo(Path(td))
+        (repo / "app.md").write_text("one\ntwo\nthree\n", encoding="utf-8")
+        git(repo, "add", "app.md")
+        git(repo, "commit", "-q", "-m", "add app")
+        git(repo, "checkout", "-q", "-b", "other")
+        (repo / "app.md").write_text(f"one\n{theirs}\nthree\n", encoding="utf-8")
+        git(repo, "commit", "-qam", "theirs")
+        git(repo, "checkout", "-q", "main")
+        (repo / "app.md").write_text(f"one\n{ours}\nthree\n", encoding="utf-8")
+        git(repo, "commit", "-qam", "ours")
+        with self.assertRaises(RuntimeError):
+            git(repo, "merge", "other")
+        return repo
+
+    def test_conflict_status_tree_and_unstaged_hunks_use_our_side(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_conflict_repo(td, "two ours", "two theirs")
+            st = git_ops.status(repo)
+            self.assertEqual(st["conflicts"], ["app.md"])
+            self.assertEqual(st["staged"], [])
+            self.assertEqual(st["unstaged"], [])
+
+            rows = {r["path"]: r for r in git_ops.tree(repo)}
+            self.assertEqual(rows["app.md"]["status"], "C")
+
+            data = git_ops.file_hunks(repo, "app.md", "unstaged")
+            self.assertTrue(data["hunks"])
+            header = data["hunks"][0]["header"]
+            self.assertNotIn("-0,0", header)
+            self.assertTrue(any(r["type"] == "equal" and r["text"] == "two ours"
+                                for r in data["hunks"][0]["rows"]))
+            changed = [r["text"] for r in data["hunks"][0]["rows"] if r["type"] == "ins"]
+            self.assertIn("<<<<<<< HEAD", changed)
+            self.assertIn("=======", changed)
+            self.assertIn("two theirs", changed)
+            self.assertNotIn("two ours", changed)
+
+            bl = git_ops.baselines(repo, ["app.md"])["app.md"]
+            self.assertTrue(bl["conflict"])
+            self.assertIn("two ours", bl["index"])
+            self.assertEqual(git_ops.file_hunks(repo, "app.md", "staged")["hunks"], [])
+
+    def test_conflict_discard_restores_markers_and_stage_resolves(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_conflict_repo(td, "two ours", "two theirs")
+            (repo / "app.md").write_text("one\nresolved\nthree\n", encoding="utf-8")
+            git_ops.discard_paths(repo, ["app.md"])
+            text = (repo / "app.md").read_text(encoding="utf-8")
+            self.assertIn("<<<<<<<", text)
+            self.assertIn("two ours", text)
+            self.assertIn("two theirs", text)
+            self.assertEqual(git_ops.status(repo)["conflicts"], ["app.md"])
+
+            marked = git_ops.mark_conflicts_resolved(repo, ["app.md"])
+            self.assertEqual(marked["resolved"], ["app.md"])
+            st = git_ops.status(repo)
+            self.assertEqual(st["conflicts"], ["app.md"])
+            self.assertEqual(st["resolved_conflicts"], ["app.md"])
+            self.assertEqual(st["staged"], [])
+            self.assertTrue(git(repo, "ls-files", "-u").strip())
+            rows = {r["path"]: r for r in git_ops.tree(repo)}
+            self.assertTrue(rows["app.md"]["resolved"])
+
+            git_ops.stage_paths(repo, ["app.md"], "stage")
+            st = git_ops.status(repo)
+            self.assertEqual(st["conflicts"], [])
+            self.assertEqual(st["resolved_conflicts"], [])
+            self.assertEqual([x["path"] for x in st["staged"]], ["app.md"])
+
+    def test_conflict_stage_requires_mark_and_edit_clears_mark(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_conflict_repo(td, "two ours", "two theirs")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.stage_paths(repo, ["app.md"], "stage")
+            self.assertEqual(ctx.exception.code, "conflict_not_marked")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.stage_paths(repo, ["app.md"], "unstage")
+            self.assertEqual(ctx.exception.code, "unmerged_path")
+
+            git_ops.mark_conflicts_resolved(repo, ["app.md"])
+            self.assertEqual(git_ops.status(repo)["resolved_conflicts"], ["app.md"])
+            # Editing after the mark invalidates it; the file must be reviewed
+            # and marked again before staging.
+            git_ops.save_file(repo, "app.md", "one\nresolved\nthree\n")
+            st = git_ops.status(repo)
+            self.assertEqual(st["resolved_conflicts"], [])
+            with self.assertRaises(ApiError):
+                git_ops.stage_paths(repo, ["app.md"], "stage")
+
+            git_ops.mark_conflicts_resolved(repo, ["app.md"])
+            git_ops.discard_paths(repo, ["app.md"])
+            st = git_ops.status(repo)
+            self.assertEqual(st["resolved_conflicts"], [])
+            self.assertEqual(st["conflicts"], ["app.md"])
+
+    def test_conflict_rejects_line_level_actions(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = self._make_conflict_repo(td, "two ours", "two theirs")
+            with self.assertRaises(ApiError) as ctx:
+                git_ops.git_edit_lines(repo, "app.md", "discard", [2], [])
+            self.assertEqual(ctx.exception.code, "unmerged_path")
+            with self.assertRaises(ApiError):
+                git_ops.git_block(repo, "app.md", "stage", 1, 1, 3)
+
+    def test_deleted_by_us_conflict_uses_merge_base_for_display(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            (repo / "app.md").write_text("one\ntwo\nthree\n", encoding="utf-8")
+            git(repo, "add", "app.md")
+            git(repo, "commit", "-q", "-m", "add app")
+            git(repo, "checkout", "-q", "-b", "other")
+            (repo / "app.md").write_text("one\ntwo theirs\nthree\n", encoding="utf-8")
+            git(repo, "commit", "-qam", "theirs")
+            git(repo, "checkout", "-q", "main")
+            (repo / "app.md").unlink()
+            git(repo, "commit", "-qam", "ours delete")
+            with self.assertRaises(RuntimeError):
+                git(repo, "merge", "other")
+
+            st = git_ops.status(repo)
+            self.assertEqual(st["conflicts"], ["app.md"])
+            rows = {r["path"]: r for r in git_ops.tree(repo)}
+            self.assertEqual(rows["app.md"]["status"], "C")
+
+            bl = git_ops.baselines(repo, ["app.md"])["app.md"]
+            self.assertTrue(bl["conflict"])
+            self.assertEqual(bl["index"], "one\ntwo\nthree\n")
+            hunks = git_ops.file_hunks(repo, "app.md", "unstaged")["hunks"]
+            changed = [r["text"] for h in hunks for r in h["rows"] if r["type"] != "equal"]
+            self.assertIn("two theirs", changed)
+
+            # Restoring a one-sided conflict must not delete or resolve it.
+            git_ops.discard_paths(repo, ["app.md"])
+            self.assertTrue((repo / "app.md").exists())
+            self.assertEqual(git_ops.status(repo)["conflicts"], ["app.md"])
 
 
 if __name__ == "__main__":

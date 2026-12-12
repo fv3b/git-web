@@ -15,9 +15,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 from pathlib import Path
 
-from paths import ApiError, resolve_file, run_git_bytes, run_git_text
+from paths import ApiError, resolve_file, resolve_path, run_git_bytes, run_git_text, run_git_text_status
 
 BINARY_PROBE = 8000
 MAX_TEXT_BYTES = 4 * 1024 * 1024
@@ -26,6 +28,8 @@ TEXT_LINE_SKIP_MAX_BYTES = 1024 * 1024
 TEXT_WINDOW_MAX_BYTES = 4 * 1024 * 1024
 TEXT_WINDOW_MAX_LINES = 5000
 TEXT_SEARCH_MAX_BYTES = 32 * 1024 * 1024
+CONFLICT_CODES = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 TEXT_SEARCH_MAX_LINES = 2_000_000
 TEXT_SEARCH_MAX_RESULTS = 200
 MAX_BLOB_BYTES = 20 * 1024 * 1024
@@ -132,6 +136,99 @@ def _save_move_pairs(repo: Path, pairs: list[dict]) -> None:
     _atomic_write(path, payload)
 
 
+def _load_resolved(repo: Path) -> dict[str, str | None]:
+    path = _git_dir(repo) / RESOLVED_REGISTRY
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, list):
+        return {}
+    out: dict[str, str | None] = {}
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        rel = _rel_path(item.get("path"))
+        if not rel:
+            continue
+        sha = item.get("sha")
+        out[rel] = sha if isinstance(sha, str) and sha else None
+    return out
+
+
+def _save_resolved(repo: Path, items: dict[str, str | None]) -> None:
+    path = _git_dir(repo) / RESOLVED_REGISTRY
+    rows = [{"path": rel, "sha": sha} for rel, sha in sorted(items.items())]
+    if not rows:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return
+    payload = json.dumps(rows, ensure_ascii=False, indent=0).encode("utf-8")
+    _atomic_write(path, payload)
+
+
+def _resolved_paths(repo: Path, unmerged: set[str] | None = None) -> set[str]:
+    """Paths the user marked resolved but has not staged yet.
+
+    A mark is only valid while the path is still unmerged and the worktree
+    bytes did not change after the mark; editing the file clears it.
+    """
+    stored = _load_resolved(repo)
+    if not stored:
+        return set()
+    if unmerged is None:
+        unmerged = {
+            e["path"] for e in _parse_status(repo) if e["xy"] in CONFLICT_CODES
+        }
+    out: set[str] = set()
+    for rel, sha in stored.items():
+        if rel not in unmerged:
+            continue
+        try:
+            path = resolve_file(repo, rel, must_exist=False)
+        except ApiError:
+            continue
+        if _sha256_file(path) != sha:
+            continue
+        out.add(rel)
+    return out
+
+
+def _forget_resolved(repo: Path, paths: list[str]) -> None:
+    if not paths:
+        return
+    items = _load_resolved(repo)
+    changed = False
+    for rel in paths:
+        if rel in items:
+            items.pop(rel, None)
+            changed = True
+    if changed:
+        _save_resolved(repo, items)
+
+
+def mark_conflicts_resolved(repo: Path, paths: list[str], resolved: bool = True) -> dict:
+    if not paths:
+        raise ApiError(400, "no_paths", "没有要标记的文件")
+    items = _load_resolved(repo)
+    for rel in paths:
+        path = resolve_file(repo, rel, must_exist=False)
+        if resolved:
+            if not _is_unmerged(repo, rel):
+                raise ApiError(409, "not_conflicted", f"不是未合并文件：{rel}")
+            items[rel] = _sha256_file(path)
+        else:
+            items.pop(rel, None)
+    _save_resolved(repo, items)
+    return {
+        "paths": list(paths),
+        "resolved": sorted(p for p in paths if p in items),
+        "marked": resolved,
+    }
+
+
 def _active_move_pairs(repo: Path, entries: list[dict] | None = None) -> list[dict]:
     """Pairs still visible as an unstaged old deletion + untracked new path."""
     entries = _parse_status(repo) if entries is None else entries
@@ -199,12 +296,48 @@ def _record_move(repo: Path, old: str, new: str, is_dir: bool = False) -> None:
 
 
 def _status_code(xy: str) -> str:
+    if xy in CONFLICT_CODES:
+        return "C"
     if xy == "??":
         return "U"
     for ch in xy:
         if ch in "MADRCU":
             return "R" if ch == "C" else ch
     return ""
+
+
+def _is_unmerged(repo: Path, rel: str) -> bool:
+    """True while Git still has higher-stage entries for this path."""
+    try:
+        raw = run_git_text(repo, ["ls-files", "-u", "-z", "--", rel])
+    except ApiError:
+        return False
+    return bool([p for p in raw.split("\0") if p])
+
+
+def _conflict_base_spec(repo: Path, rel: str) -> str | None:
+    """Best display baseline for an unmerged path.
+
+    The right comparison depends on the conflict shape:
+    - added on one side only: compare with an empty file, so it reads as new
+    - deleted on one side: compare with the merge base, so the surviving
+      side's edits are visible
+    - both modified/added: prefer our side (stage 2), which is what HEAD and
+      the working file started from.
+    """
+    xy = ""
+    for e in _parse_status(repo):
+        if e["path"] == rel and e["xy"] in CONFLICT_CODES:
+            xy = e["xy"]
+            break
+    if xy in ("AU", "UA"):
+        return EMPTY_BLOB
+    order = (":1:", ":2:", ":3:", "HEAD:") if xy in ("DU", "UD", "DD") else (":2:", ":3:", ":1:", "HEAD:")
+    for prefix in order:
+        spec = prefix + rel
+        if _rev_blob_id(repo, spec) is not None:
+            return spec
+    return None
 
 
 def _move_merge_map(entries: list[dict], pairs: list[dict]) -> tuple[dict[str, str], set[str]]:
@@ -279,7 +412,7 @@ def status(repo: Path, merge_moves: bool = False) -> dict:
                 "old_path": merged[e["path"]], "merged": True,
             })
             continue
-        if xy in ("DD", "AU", "UD", "UA", "DU", "AA", "UU"):
+        if xy in CONFLICT_CODES:
             conflicts.append(e["path"])
             continue
         if xy == "??":
@@ -309,6 +442,8 @@ def status(repo: Path, merge_moves: bool = False) -> dict:
         except ApiError:
             branch = "(empty)"
     sync = _sync_counts(repo, branch, detached)
+    unmerged = {e["path"] for e in entries if e["xy"] in CONFLICT_CODES}
+    resolved = _resolved_paths(repo, unmerged)
     return {
         "branch": branch,
         "detached": detached,
@@ -316,6 +451,7 @@ def status(repo: Path, merge_moves: bool = False) -> dict:
         "staged": staged,
         "unstaged": unstaged,
         "conflicts": conflicts,
+        "resolved_conflicts": [p for p in conflicts if p in resolved],
     }
 
 
@@ -383,6 +519,7 @@ def repo_info(repo: Path, merge_moves: bool = False) -> dict:
         "staged_count": len(st["staged"]),
         "unstaged_count": len(st["unstaged"]),
         "conflicts": st["conflicts"],
+        "resolved_conflicts": st.get("resolved_conflicts", []),
     }
 
 
@@ -410,6 +547,7 @@ MAX_TREE_IGNORED = 2000
 MAX_TREE_DIRS = 500
 MAX_MOVE_PAIRS = 1000
 MOVE_REGISTRY = "git-web-moves.json"
+RESOLVED_REGISTRY = "git-web-resolved.json"
 
 
 class TreeResult(list):
@@ -480,6 +618,7 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
         tracked = []
     entries = _parse_status(repo)
     st = {e["path"]: e["xy"] for e in entries}
+    resolved = _resolved_paths(repo, {e["path"] for e in entries if e["xy"] in CONFLICT_CODES})
     rename_old = {e["path"]: e["old_path"] for e in entries if e["old_path"]}
     merged: dict[str, str] = {}
     hidden: set[str] = set()
@@ -522,6 +661,7 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
             "path": rel,
             "type": "file",
             "status": status,
+            "exists": path.exists(),
             "ignored": is_ignored,
             "binary": binary,
             "kind": kind,
@@ -530,12 +670,77 @@ def tree(repo: Path, include_hidden: bool = False, include_ignored: bool = False
         }
         if old_path:
             row["old_path"] = old_path
+        if status == "C":
+            row["resolved"] = rel in resolved
         out.append(row)
     return TreeResult(out, ignored_truncated, _untracked_dirs(repo, include_hidden))
 
 
+def _deleted_snapshot(repo: Path, rel: str) -> tuple[str, bytes, int]:
+    """Content still available for a path that is gone from the worktree.
+
+    Prefer the index because an unstaged deletion leaves the last staged
+    version there; after a staged deletion only HEAD still has it.  An
+    unmerged path has no stage-0 entry, so fall back to its conflict stages.
+    """
+    specs = [("index", f":{rel}")]
+    if _is_unmerged(repo, rel):
+        specs += [
+            ("ours", f":2:{rel}"),
+            ("theirs", f":3:{rel}"),
+            ("base", f":1:{rel}"),
+        ]
+    specs.append(("head", f"HEAD:{rel}"))
+    for source, spec in specs:
+        size = _git_blob_size(repo, spec)
+        if size is None:
+            continue
+        if size > MAX_TEXT_BYTES:
+            return source, b"", size
+        data = _git_blob_bytes(repo, spec)
+        if data is not None:
+            return source, data, size
+    raise ApiError(404, "file_not_found", f"文件不存在：{rel}")
+
+
 def read_file(repo: Path, rel: str) -> dict:
-    path = resolve_file(repo, rel, must_exist=True)
+    path = resolve_file(repo, rel, must_exist=False)
+    if path.exists() and not path.is_file():
+        raise ApiError(400, "not_a_file", f"不是文件：{rel}")
+    if not path.exists():
+        source, data, size = _deleted_snapshot(repo, rel)
+        kind = kind_for_path(rel)
+        if size > MAX_TEXT_BYTES:
+            return {
+                "path": rel,
+                "text": None,
+                "binary": True,
+                "large_text": False,
+                "kind": kind,
+                "mime": _mime_for_kind(kind, rel),
+                "size": size,
+                "mtime_ns": None,
+                "sha": None,
+                "deleted": True,
+                "source": source,
+            }
+        binary = _looks_binary(data)
+        text = None if binary else data.decode("utf-8", errors="replace")
+        if _is_lfs_pointer(data):
+            kind = "lfs"
+        return {
+            "path": rel,
+            "text": text,
+            "binary": binary,
+            "large_text": False,
+            "kind": kind,
+            "mime": _mime_for_kind(kind, rel),
+            "size": len(data),
+            "mtime_ns": None,
+            "sha": None,
+            "deleted": True,
+            "source": source,
+        }
     st = path.stat()
     size = st.st_size
     kind = kind_for_path(rel)
@@ -559,6 +764,8 @@ def read_file(repo: Path, rel: str) -> dict:
             "size": size,
             "mtime_ns": st.st_mtime_ns,
             "sha": None,
+            "deleted": False,
+            "source": "worktree",
         }
     data = path.read_bytes()
     binary = _looks_binary(data)
@@ -575,6 +782,8 @@ def read_file(repo: Path, rel: str) -> dict:
         "size": len(data),
         "mtime_ns": st.st_mtime_ns,
         "sha": _sha256_bytes(data),
+        "deleted": False,
+        "source": "worktree",
     }
 
 
@@ -719,6 +928,146 @@ def text_search(repo: Path, rel: str | None, q: str | None,
     }
 
 
+def _search_globs(value: str | None) -> list[str]:
+    return [item.strip() for item in re.split(r"[\n,]+", value or "") if item.strip()]
+
+
+def _search_pathspecs(include: str | None, exclude: str | None) -> list[str]:
+    out: list[str] = []
+    for pattern in _search_globs(include):
+        if "/" not in pattern and not pattern.startswith("**/"):
+            pattern = "**/" + pattern
+        out.append(f":(glob){pattern}")
+    for pattern in _search_globs(exclude):
+        if "/" not in pattern and not pattern.startswith("**/"):
+            pattern = "**/" + pattern
+        out.append(f":(exclude,glob){pattern}")
+    return out
+
+
+def search_repo(
+    repo: Path,
+    q: str | None,
+    *,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    regex: bool = False,
+    include: str | None = "",
+    exclude: str | None = "",
+    untracked: bool = True,
+    max_matches: int = 500,
+    max_files: int = 200,
+) -> dict:
+    query = str(q or "")
+    if not query:
+        raise ApiError(400, "query_required", "请输入搜索内容")
+    if len(query) > 500:
+        raise ApiError(400, "query_too_long", "搜索内容太长（最多 500 字符）")
+    try:
+        max_matches = max(1, min(int(max_matches), 1000))
+        max_files = max(1, min(int(max_files), 500))
+    except (TypeError, ValueError) as exc:
+        raise ApiError(400, "bad_search", "结果上限必须是整数") from exc
+
+    args = ["grep", "-n", "-I", "--column", "-z"]
+    if untracked:
+        args.append("--untracked")
+    if not case_sensitive:
+        args.append("-i")
+    if whole_word:
+        args.append("-w")
+    args.append("-P" if regex else "-F")
+    args += ["--max-count", "50", "-e", query, "--"]
+    args += _search_pathspecs(include, exclude)
+
+    try:
+        code, raw = run_git_text_status(repo, args, timeout=20, ok_codes=(0, 1))
+    except ApiError as exc:
+        if regex:
+            raise ApiError(400, "bad_regex", "正则表达式无效，或这个 Git 不支持当前正则。", exc.message) from exc
+        raise
+    if code == 1 or not raw:
+        return {"files": [], "total": 0, "truncated": False, "query": query}
+
+    parts = raw.splitlines()
+    files: dict[str, dict] = {}
+    total = 0
+    truncated = False
+    for record in parts:
+        if not record:
+            continue
+        fields = record.split("\0")
+        if len(fields) < 4:
+            continue
+        path = fields[0]
+        line_raw = fields[1]
+        col_raw = fields[2]
+        text = "\0".join(fields[3:])
+        if not path:
+            continue
+        try:
+            line_no = int(line_raw)
+            column = int(col_raw)
+        except (TypeError, ValueError):
+            continue
+        if path not in files:
+            if len(files) >= max_files:
+                truncated = True
+                break
+            files[path] = {"path": path, "matches": []}
+        bucket = files[path]
+        if len(bucket["matches"]) >= 50:
+            continue
+        line_text = text.rstrip("\r\n")
+        col0 = max(0, column - 1)
+        start = max(0, col0 - 80)
+        end = min(len(line_text), col0 + 160)
+        prefix = "…" if start > 0 else ""
+        suffix = "…" if end < len(line_text) else ""
+        snippet = prefix + line_text[start:end] + suffix
+        match_start = len(prefix) + (col0 - start)
+        bucket["matches"].append({
+            "line": line_no,
+            "column": column,
+            "text": snippet,
+            "match_start": max(0, match_start),
+            "match_len": 0 if regex else len(query),
+        })
+        total += 1
+        if total >= max_matches:
+            truncated = True
+            break
+
+    out = [files[key] for key in sorted(files)]
+    return {"files": out, "total": total, "truncated": truncated, "query": query}
+
+
+def copy_path(repo: Path, src: str | None, dest: str | None) -> dict:
+    source = resolve_path(repo, src, must_exist=True)
+    target = resolve_path(repo, dest, must_exist=False)
+    if target.exists():
+        raise ApiError(409, "path_exists", f"目标已存在：{target.relative_to(repo).as_posix()}")
+    if source.is_dir():
+        try:
+            if target == source or source in target.parents:
+                raise ApiError(400, "bad_dest", "不能把文件夹复制到它自己里面")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, target)
+            kind = "dir"
+        except ApiError:
+            raise
+        except OSError as exc:
+            raise ApiError(400, "copy_failed", f"复制文件夹失败：{exc}") from exc
+    else:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            kind = "file"
+        except OSError as exc:
+            raise ApiError(400, "copy_failed", f"复制文件失败：{exc}") from exc
+    return {"path": target.relative_to(repo).as_posix(), "kind": kind}
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o7777 if path.exists() else None
@@ -735,14 +1084,24 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def save_file(repo: Path, rel: str, text: str) -> dict:
-    path = resolve_file(repo, rel, must_exist=True)
+    path = resolve_file(repo, rel, must_exist=False)
+    if path.exists() and not path.is_file():
+        raise ApiError(400, "not_a_file", f"不是文件：{rel}")
+    restored = not path.exists()
+    if restored:
+        # An open tab may still hold a deleted file's Git snapshot.  Saving it
+        # recreates the same path; this does not touch the index.
+        if not _rev_blob_id(repo, f":{rel}") and not _rev_blob_id(repo, f"HEAD:{rel}"):
+            raise ApiError(404, "file_not_found", f"文件不存在：{rel}")
     data = text.encode("utf-8")
     _atomic_write(path, data)
+    _forget_resolved(repo, [rel])
     return {
         "path": rel,
         "size": len(data),
         "mtime_ns": path.stat().st_mtime_ns,
         "sha": _sha256_bytes(data),
+        "restored": restored,
     }
 
 
@@ -787,6 +1146,8 @@ def stat_docs(repo: Path, rels: list[str]) -> dict:
 
 
 def _show(repo: Path, spec: str) -> str | None:
+    if spec == EMPTY_BLOB:
+        return ""
     try:
         return run_git_text(repo, ["show", spec])
     except ApiError:
@@ -795,6 +1156,8 @@ def _show(repo: Path, spec: str) -> str | None:
 
 def _git_blob_size(repo: Path, spec: str) -> int | None:
     """Size in bytes of a blob-ish revision such as ``HEAD:path`` or ``:path``."""
+    if spec == EMPTY_BLOB:
+        return 0
     try:
         raw = run_git_text(repo, ["cat-file", "-s", spec]).strip()
         return int(raw) if raw.isdigit() else None
@@ -861,6 +1224,8 @@ def _is_lfs_pointer(data: bytes | None) -> bool:
 
 
 def _git_blob_bytes(repo: Path, spec: str) -> bytes | None:
+    if spec == EMPTY_BLOB:
+        return b""
     try:
         return run_git_bytes(repo, ["cat-file", "blob", spec])
     except ApiError:
@@ -905,11 +1270,19 @@ def _commit_old_parent(repo: Path, commit_hash: str, rel: str) -> str | None:
 
 def _blob_ref(repo: Path, rel: str, side: str, *,
               mode: str | None, commit_hash: str | None,
-              old_rel: str | None = None) -> tuple[str, str | None]:
+              old_rel: str | None = None, stash_ref: str | None = None) -> tuple[str, str | None]:
     if side not in ("old", "new"):
         raise ApiError(400, "bad_side", "side 只能是 old 或 new")
-    if bool(mode) == bool(commit_hash):
-        raise ApiError(400, "bad_blob_request", "mode 和 hash 必须二选一")
+    if sum(bool(x) for x in (mode, commit_hash, stash_ref)) != 1:
+        raise ApiError(400, "bad_blob_request", "mode、hash、stash 必须三选一")
+    if stash_ref:
+        ref = _stash_ref(stash_ref)
+        if side == "old":
+            return ("git", f"{ref}^1:{_rel_path(old_rel) or rel}")
+        new_spec = f"{ref}:{rel}"
+        if _rev_blob_id(repo, new_spec) is not None:
+            return ("git", new_spec)
+        return ("git", f"{ref}^3:{rel}")
     if mode:
         if mode not in ("unstaged", "staged", "all"):
             raise ApiError(400, "bad_mode", "mode 只能是 unstaged/staged/all")
@@ -917,8 +1290,18 @@ def _blob_ref(repo: Path, rel: str, side: str, *,
         if mode == "all":
             return ("worktree", None) if side == "new" else ("git", f"HEAD:{old}")
         if mode == "unstaged":
-            return ("worktree", None) if side == "new" else ("git", f":{old}")
-        return ("git", f"HEAD:{old}" if side == "old" else f":{rel}")
+            if side == "new":
+                return ("worktree", None)
+            spec = f":{old}"
+            if _rev_blob_id(repo, spec) is None and _is_unmerged(repo, old):
+                spec = _conflict_base_spec(repo, old) or spec
+            return ("git", spec)
+        if side == "old":
+            return ("git", f"HEAD:{old}")
+        spec = f":{rel}"
+        if _rev_blob_id(repo, spec) is None and _is_unmerged(repo, rel):
+            spec = _conflict_base_spec(repo, rel) or spec
+        return ("git", spec)
     parents = _commit_parents(repo, commit_hash or "")
     if side == "new":
         return ("git", f"{commit_hash}:{rel}")
@@ -930,25 +1313,37 @@ def _blob_ref(repo: Path, rel: str, side: str, *,
 
 def read_blob(repo: Path, rel: str | None, side: str, *,
               mode: str | None = None, commit_hash: str | None = None,
-              old_rel: str | None = None) -> tuple[bytes, str]:
+              old_rel: str | None = None, stash_ref: str | None = None) -> tuple[bytes, str]:
     if not rel or not str(rel).strip():
         raise ApiError(400, "path_required", "缺少文件路径")
     rel = str(rel).strip()
     resolve_file(repo, rel, must_exist=False)
     source, spec = _blob_ref(
         repo, rel, side, mode=mode, commit_hash=commit_hash, old_rel=old_rel,
+        stash_ref=stash_ref,
     )
     if source == "worktree":
-        path = resolve_file(repo, rel, must_exist=True)
-        size = _work_size(path)
-        if size is None:
-            raise ApiError(404, "blob_not_found", "文件不存在")
-        if size > MAX_BLOB_BYTES:
-            raise ApiError(413, "blob_too_large", "图片超过 20 MB")
-        data = path.read_bytes()
-        return data, mime_for_data(data, rel)
+        path = resolve_file(repo, rel, must_exist=False)
+        if not path.exists():
+            # A deleted file can still be previewed from its last Git snapshot.
+            spec = f":{rel}"
+            if _rev_blob_id(repo, spec) is None and _is_unmerged(repo, rel):
+                spec = _conflict_base_spec(repo, rel) or spec
+            if _rev_blob_id(repo, spec) is None:
+                spec = f"HEAD:{rel}"
+            source, spec = "git", spec
+        else:
+            size = _work_size(path)
+            if size is None:
+                raise ApiError(404, "blob_not_found", "文件不存在")
+            if size > MAX_BLOB_BYTES:
+                raise ApiError(413, "blob_too_large", "图片超过 20 MB")
+            data = path.read_bytes()
+            return data, mime_for_data(data, rel)
     sha = _rev_blob_id(repo, spec or "")
     if not sha:
+        if spec == EMPTY_BLOB:
+            return b"", mime_for_data(b"", rel)
         raise ApiError(404, "blob_not_found", "找不到这个文件版本")
     size = _git_blob_size(repo, sha)
     if size is None:
@@ -967,6 +1362,13 @@ def baselines(repo: Path, rels: list[str]) -> dict:
     for rel in rels:
         head = _show(repo, f"HEAD:{rel}")
         idx = _show(repo, f":{rel}")
+        conflict = _is_unmerged(repo, rel)
+        # An unmerged path has no stage-0 entry.  For display, use the
+        # conflict-shape baseline so markers show as a local diff instead of
+        # the whole file looking newly added.
+        if conflict and idx is None:
+            base_spec = _conflict_base_spec(repo, rel)
+            idx = _show(repo, base_spec) if base_spec else None
         try:
             head_sha = run_git_text(repo, ["rev-parse", f"HEAD:{rel}"]).strip()
         except ApiError:
@@ -977,6 +1379,7 @@ def baselines(repo: Path, rels: list[str]) -> dict:
             "index": _normalize_newlines(idx) if idx is not None else None,
             "head_sha": head_sha,
             "index_sha": index.get(rel),
+            "conflict": conflict,
         }
     return out
 
@@ -987,6 +1390,7 @@ def stage_paths(repo: Path, paths: list[str], mode: str, merge_moves: bool = Fal
     for rel in paths:
         resolve_file(repo, rel, must_exist=False)
     entries = _parse_status(repo)
+    unmerged = {e["path"] for e in entries if e["xy"] in CONFLICT_CODES}
     pairs = _active_move_pairs(repo, entries) if merge_moves else []
     if mode == "stage":
         # A merged move is one row but two index operations. Stage both paths.
@@ -1000,6 +1404,13 @@ def stage_paths(repo: Path, paths: list[str], mode: str, merge_moves: bool = Fal
                         targets.append(pair["new"])
                     elif pair["new"] == rel and pair["old"] not in targets:
                         targets.append(pair["old"])
+        resolved = _resolved_paths(repo, unmerged)
+        blocked = [rel for rel in targets if rel in unmerged and rel not in resolved]
+        if blocked:
+            raise ApiError(
+                409, "conflict_not_marked",
+                "冲突文件要先标记已解决，再单独暂存：" + "、".join(blocked),
+            )
         # Whole-file staging has the same EOL problem as line staging: adding
         # an LF worktree into a CRLF HEAD makes every line look changed.
         for rel in targets:
@@ -1007,8 +1418,15 @@ def stage_paths(repo: Path, paths: list[str], mode: str, merge_moves: bool = Fal
             if path.exists() and path.is_file():
                 _align_work_eol(repo, rel, _canonical_eol(repo, rel))
         run_git_text(repo, ["add", "--", *targets])
+        _forget_resolved(repo, targets)
         paths = targets
     elif mode == "unstage":
+        blocked = [rel for rel in paths if rel in unmerged]
+        if blocked:
+            raise ApiError(
+                409, "unmerged_path",
+                "冲突文件不能取消暂存；请先解决或还原冲突：" + "、".join(blocked),
+            )
         # A staged rename is one row in the UI, but the index holds a deletion
         # plus an addition. In merge mode reset both paths; otherwise keep the
         # raw two-step SourceTree-style behaviour.
@@ -1050,6 +1468,26 @@ def create_file(repo: Path, rel: str, text: str = "") -> dict:
     return {"path": rel}
 
 
+def _force_unlink(path: Path) -> None:
+    try:
+        path.unlink()
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE)
+        path.unlink()
+
+
+def _rmtree_onerror(func, path, _exc_info) -> None:
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        raise
+
+
+def _force_rmtree(path: Path) -> None:
+    shutil.rmtree(path, onerror=_rmtree_onerror)
+
+
 def create_dir(repo: Path, rel: str) -> dict:
     if not rel or not str(rel).strip():
         raise ApiError(400, "path_required", "缺少文件夹路径")
@@ -1067,16 +1505,42 @@ def create_dir(repo: Path, rel: str) -> dict:
 
 def delete_file(repo: Path, rel: str) -> dict:
     path = resolve_file(repo, rel, must_exist=True)
+    # Remove from the worktree only.  `git rm` would also update the index and
+    # silently stage the deletion; staging must stay an explicit user action.
     try:
-        run_git_text(repo, ["ls-files", "--error-unmatch", "--", rel])
-        tracked = True
-    except ApiError:
-        tracked = False
-    if tracked:
-        run_git_text(repo, ["rm", "-f", "--", rel])
-    else:
-        path.unlink()
+        _force_unlink(path)
+    except OSError as exc:
+        raise ApiError(400, "delete_failed", f"删除文件失败：{exc}") from exc
     return {"path": rel}
+
+
+def delete_dir(repo: Path, rel: str) -> dict:
+    path = resolve_path(repo, rel, must_exist=True)
+    if not path.is_dir():
+        raise ApiError(400, "not_a_dir", f"不是文件夹：{rel}")
+    try:
+        if path.resolve() == repo.resolve():
+            raise ApiError(400, "cannot_delete_root", "不能删除仓库根目录")
+    except OSError as exc:
+        raise ApiError(400, "path_escape", "文件夹路径无效") from exc
+    rel_norm = path.relative_to(repo).as_posix()
+    try:
+        raw = run_git_text(repo, ["ls-files", "-z", "--", rel_norm])
+    except ApiError:
+        raw = ""
+    tracked = [p for p in raw.split("\0") if p]
+    # Same rule as single-file delete: only touch the worktree, never the index.
+    if path.is_symlink():
+        try:
+            _force_unlink(path)
+        except OSError as exc:
+            raise ApiError(400, "delete_failed", f"删除文件夹失败：{exc}") from exc
+    elif path.exists():
+        try:
+            _force_rmtree(path)
+        except OSError as exc:
+            raise ApiError(400, "delete_failed", f"删除文件夹失败：{exc}") from exc
+    return {"path": rel_norm, "tracked": len(tracked)}
 
 
 def rename_file(repo: Path, old: str, new: str) -> dict:
@@ -1381,6 +1845,11 @@ def git_block(repo: Path, rel: str | None, action: str | None, from_line: int | 
         raise ApiError(400, "bad_action", "action 只能是 stage 或 unstage")
     if not rel:
         raise ApiError(400, "bad_request", "缺少 path")
+    if _is_unmerged(repo, rel):
+        raise ApiError(
+            409, "unmerged_path",
+            "冲突文件不能按块暂存；请编辑后整体标记冲突已解决",
+        )
     if None not in (base_from, base_to, other_from, other_to):
         obj, work_sha = _splice_index(
             repo, rel, action, base_from, base_to, other_from, other_to, text,
@@ -1554,6 +2023,142 @@ def _validate_tag_name(repo: Path, name: str | None) -> str:
     return name
 
 
+def _temp_tag_name() -> str:
+    return "git-web-edit-" + uuid.uuid4().hex[:12]
+
+
+def _tag_ref_info(repo: Path, ref: str) -> dict | None:
+    fmt = "%(objecttype)%00%(objectname)%00%(*objectname)%00%(contents)%00%(taggername)%00%(taggerdate:iso-strict)"
+    try:
+        raw = run_git_text(repo, ["for-each-ref", f"--format={fmt}", ref])
+    except ApiError:
+        return None
+    if not raw.strip():
+        return None
+    parts = raw.split("\0", 5)
+    objecttype = parts[0].strip() if len(parts) > 0 else ""
+    sha = parts[1].strip() if len(parts) > 1 else ""
+    commit = parts[2].strip() if len(parts) > 2 else ""
+    if not commit:
+        commit = sha
+    annotated = objecttype == "tag"
+    message = parts[3].rstrip("\r\n") if annotated and len(parts) > 3 else ""
+    tagger = parts[4].strip() if annotated and len(parts) > 4 else ""
+    date = parts[5].strip() if annotated and len(parts) > 5 else ""
+    return {
+        "sha": sha, "commit": commit, "annotated": annotated,
+        "message": message, "tagger": tagger, "date": date,
+    }
+
+
+def _tag_info_by_sha(repo: Path, sha: str | None) -> dict | None:
+    sha = str(sha or "").strip()
+    if not sha:
+        return None
+    try:
+        run_git_text(repo, ["cat-file", "-e", sha])
+    except ApiError:
+        return None
+    temp = _temp_tag_name()
+    try:
+        run_git_text(repo, ["update-ref", f"refs/tags/{temp}", sha])
+        return _tag_ref_info(repo, f"refs/tags/{temp}")
+    except ApiError:
+        return None
+    finally:
+        _delete_temp_tag(repo, temp)
+
+
+def _remote_tags_one(repo: Path, remote: str) -> dict:
+    raw = run_git_text(repo, ["ls-remote", "--tags", remote], timeout=20)
+    tags: dict[str, dict] = {}
+    for line in raw.splitlines():
+        if "\t" not in line:
+            continue
+        sha, ref = line.split("\t", 1)
+        if not ref.startswith("refs/tags/"):
+            continue
+        name = ref[len("refs/tags/"):]
+        peeled = name.endswith("^{}")
+        if peeled:
+            name = name[:-3]
+        item = tags.setdefault(name, {})
+        if peeled:
+            item["commit"] = sha
+        else:
+            item["sha"] = sha
+    return tags
+
+
+def _fetch_remote_tag_temp(repo: Path, remote: str, name: str) -> str:
+    temp = _temp_tag_name()
+    try:
+        run_git_text(
+            repo, ["fetch", remote, f"refs/tags/{name}:refs/tags/{temp}"], timeout=30,
+        )
+    except ApiError as exc:
+        _delete_temp_tag(repo, temp)
+        raise ApiError(404, "remote_tag_not_found", f"抓不到远程标签 {remote}/{name}") from exc
+    return temp
+
+
+def _delete_temp_tag(repo: Path, name: str) -> None:
+    if not name:
+        return
+    try:
+        run_git_text(repo, ["tag", "-d", name])
+    except ApiError:
+        pass
+
+
+def _create_temp_tag(repo: Path, commit: str, message: str) -> tuple[str, dict]:
+    temp = _temp_tag_name()
+    cmd = ["tag", "-a", temp, "-m", message, commit] if message else ["tag", temp, commit]
+    run_git_text(repo, cmd)
+    info = _tag_ref_info(repo, f"refs/tags/{temp}")
+    if not info:
+        _delete_temp_tag(repo, temp)
+        raise ApiError(500, "tag_create_failed", "创建新标签对象失败")
+    return temp, info
+
+
+def _push_tag_ref(repo: Path, remote: str, src: str, dest: str,
+                  *, force_lease: tuple[str, str] | None = None,
+                  delete: str | None = None, atomic: bool = False) -> None:
+    args = ["push"]
+    if atomic:
+        args.append("--atomic")
+    if force_lease:
+        args.append(f"--force-with-lease=refs/tags/{force_lease[0]}:{force_lease[1]}")
+    args.append(remote)
+    if src:
+        args.append(f"{src}:refs/tags/{dest}")
+    if delete:
+        args.append(f":refs/tags/{delete}")
+    run_git_text(repo, args, timeout=30)
+
+
+def remote_tag_detail(repo: Path, remote: str | None, name: str | None) -> dict:
+    remote = str(remote or "").strip()
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    name = _validate_tag_name(repo, name)
+    entry = _remote_tags_one(repo, remote).get(name)
+    if not entry:
+        raise ApiError(404, "remote_tag_not_found", f"远程标签不存在：{remote}/{name}")
+    info = _tag_info_by_sha(repo, entry.get("sha") or "")
+    if info:
+        return {"name": name, "remote": remote, **info}
+    temp = _fetch_remote_tag_temp(repo, remote, name)
+    try:
+        info = _tag_ref_info(repo, f"refs/tags/{temp}")
+    finally:
+        _delete_temp_tag(repo, temp)
+    if not info:
+        raise ApiError(404, "remote_tag_not_found", f"读不到远程标签：{remote}/{name}")
+    return {"name": name, "remote": remote, **info}
+
+
 def _branch_upstream_parts(repo: Path, branch: str) -> tuple[str, str]:
     try:
         remote = run_git_text(repo, ["config", "--get", f"branch.{branch}.remote"]).strip()
@@ -1599,6 +2204,221 @@ def edit_tag(repo: Path, name: str | None, new_name: str | None,
                else ["tag", "-f", name, commit])
         run_git_text(repo, cmd)
     return {"old_name": name, "name": target, "annotated": bool(note)}
+
+
+def edit_remote_tag(
+    repo: Path, remote: str | None, name: str | None, new_name: str | None,
+    message: str | None = None, expected_sha: str | None = None,
+) -> dict:
+    remote = str(remote or "").strip()
+    if not _remote_exists(repo, remote):
+        raise ApiError(400, "no_remote", f"没有配置远程 {remote}")
+    name = _validate_tag_name(repo, name)
+    target = _validate_tag_name(repo, new_name or name)
+    tags = _remote_tags_one(repo, remote)
+    entry = tags.get(name)
+    if not entry:
+        raise ApiError(404, "remote_tag_not_found", f"远程标签不存在：{remote}/{name}")
+    old_sha = entry.get("sha") or ""
+    old_commit = entry.get("commit") or old_sha
+    if expected_sha and expected_sha != old_sha:
+        raise ApiError(409, "tag_changed", "远程标签已经变化，请刷新后再编辑。")
+
+    temp = _fetch_remote_tag_temp(repo, remote, name)
+    extra_temp = ""
+    try:
+        old_info = _tag_ref_info(repo, f"refs/tags/{temp}")
+        if not old_info:
+            raise ApiError(404, "remote_tag_not_found", f"读不到远程标签：{remote}/{name}")
+        old_message = old_info["message"] if old_info["annotated"] else ""
+        note = (message or "").strip()
+        if target == name and note == old_message.strip():
+            return {
+                "remote": remote, "old_name": name, "name": name,
+                "sha": old_info["sha"], "commit": old_commit,
+                "annotated": old_info["annotated"], "renamed": False, "noop": True,
+            }
+
+        if target != name and target in tags:
+            raise ApiError(409, "tag_exists", f"远程标签已存在：{remote}/{target}")
+
+        if target == name:
+            extra_temp, new_info = _create_temp_tag(repo, old_commit, note)
+            _push_tag_ref(
+                repo, remote, f"refs/tags/{extra_temp}", target,
+                force_lease=(name, old_sha),
+            )
+            return {
+                "remote": remote, "old_name": name, "name": name,
+                "sha": new_info["sha"], "commit": old_commit,
+                "annotated": bool(note), "renamed": False, "noop": False,
+            }
+
+        if note == old_message.strip():
+            src = f"refs/tags/{temp}"
+            new_info = old_info
+        else:
+            extra_temp, new_info = _create_temp_tag(repo, old_commit, note)
+            src = f"refs/tags/{extra_temp}"
+        _push_tag_ref(repo, remote, src, target, delete=name, atomic=True)
+        return {
+            "remote": remote, "old_name": name, "name": target,
+            "sha": new_info["sha"], "commit": old_commit,
+            "annotated": new_info["annotated"], "renamed": True, "noop": False,
+        }
+    finally:
+        _delete_temp_tag(repo, temp)
+        _delete_temp_tag(repo, extra_temp)
+
+
+def edit_tag_sync(
+    repo: Path, name: str | None, new_name: str | None, message: str | None = None,
+) -> dict:
+    name = _validate_tag_name(repo, name)
+    target = _validate_tag_name(repo, new_name or name)
+    old_ref = f"refs/tags/{name}"
+    old_info = _tag_ref_info(repo, old_ref)
+    if not old_info:
+        raise ApiError(404, "tag_not_found", f"标签不存在：{name}")
+    old_message = old_info["message"] if old_info["annotated"] else ""
+    commit = old_info["commit"]
+    note = (message or "").strip()
+    if target == name and note == old_message.strip():
+        return {
+            "old_name": name, "name": name, "sha": old_info["sha"],
+            "commit": commit, "annotated": old_info["annotated"],
+            "renamed": False, "noop": True, "remotes": [], "old_remaining": [],
+        }
+
+    targets = []
+    for remote in _remote_names(repo):
+        entry = _remote_tags_one(repo, remote).get(name)
+        if not entry:
+            continue
+        remote_commit = entry.get("commit") or entry.get("sha")
+        if remote_commit != commit:
+            raise ApiError(
+                409, "tag_conflict",
+                f"远程 {remote} 的同名标签指向不同提交，先处理冲突再编辑。",
+                f"{remote}: {entry.get('sha')} / {remote_commit}, local: {old_info['sha']} / {commit}",
+            )
+        targets.append({"remote": remote, "sha": entry.get("sha") or ""})
+
+    if not targets:
+        return {**edit_tag(repo, name, target, note), "remotes": [], "old_remaining": []}
+
+    if target == name:
+        temp, new_info = _create_temp_tag(repo, commit, note)
+        updated: list[dict] = []
+        try:
+            for item in targets:
+                remote = item["remote"]
+                _push_tag_ref(
+                    repo, remote, f"refs/tags/{temp}", name,
+                    force_lease=(name, item["sha"]),
+                )
+                updated.append(item)
+            try:
+                run_git_text(repo, ["update-ref", old_ref, new_info["sha"]])
+            except ApiError:
+                for item in updated:
+                    try:
+                        _push_tag_ref(
+                            repo, item["remote"], old_ref, name,
+                            force_lease=(name, new_info["sha"]),
+                        )
+                    except ApiError:
+                        pass
+                raise
+            return {
+                "old_name": name, "name": name, "sha": new_info["sha"],
+                "commit": commit, "annotated": bool(note), "renamed": False,
+                "noop": False, "remotes": [x["remote"] for x in updated],
+                "old_remaining": [],
+            }
+        except ApiError as exc:
+            rollback_errors = []
+            for item in updated:
+                try:
+                    _push_tag_ref(
+                        repo, item["remote"], old_ref, name,
+                        force_lease=(name, new_info["sha"]),
+                    )
+                except ApiError as rollback:
+                    rollback_errors.append(f"{item['remote']}：{rollback.message}")
+            detail = exc.message
+            if rollback_errors:
+                detail += "\n回滚未完成：" + "；".join(rollback_errors)
+            raise ApiError(409, "tag_edit_partial", "更新远程标签失败，已尽量回滚。", detail) from exc
+        finally:
+            _delete_temp_tag(repo, temp)
+
+    try:
+        run_git_text(repo, ["rev-parse", "--verify", "--quiet", f"refs/tags/{target}"])
+    except ApiError:
+        pass
+    else:
+        raise ApiError(409, "tag_exists", f"标签已存在：{target}")
+    for item in targets:
+        if target in _remote_tags_one(repo, item["remote"]):
+            raise ApiError(409, "tag_exists", f"远程标签已存在：{item['remote']}/{target}")
+
+    temp = ""
+    try:
+        if note == old_message.strip():
+            src = old_ref
+            new_info = old_info
+        else:
+            temp, new_info = _create_temp_tag(repo, commit, note)
+            src = f"refs/tags/{temp}"
+        created: list[dict] = []
+        try:
+            for item in targets:
+                _push_tag_ref(repo, item["remote"], src, target)
+                created.append(item)
+        except ApiError as exc:
+            for item in created:
+                try:
+                    run_git_text(repo, ["push", item["remote"], "--delete", f"refs/tags/{target}"], timeout=30)
+                except ApiError:
+                    pass
+            raise ApiError(409, "tag_edit_partial", "创建远程新标签失败，旧标签保持不变。", exc.message) from exc
+
+        try:
+            run_git_text(repo, ["update-ref", f"refs/tags/{target}", new_info["sha"]])
+        except ApiError as exc:
+            for item in created:
+                try:
+                    run_git_text(repo, ["push", item["remote"], "--delete", f"refs/tags/{target}"], timeout=30)
+                except ApiError:
+                    pass
+            raise ApiError(409, "tag_edit_partial", "创建本地新标签失败，旧标签保持不变。", exc.message) from exc
+
+        local_delete_error = ""
+        try:
+            run_git_text(repo, ["tag", "-d", name])
+        except ApiError as exc:
+            local_delete_error = exc.message
+        old_remaining = []
+        if local_delete_error:
+            old_remaining = [
+                {"remote": item["remote"], "message": "本地旧标签未删除，旧远程未删除"}
+                for item in targets
+            ]
+        else:
+            for item in targets:
+                try:
+                    run_git_text(repo, ["push", item["remote"], "--delete", f"refs/tags/{name}"], timeout=30)
+                except ApiError as exc:
+                    old_remaining.append({"remote": item["remote"], "message": exc.message})
+        return {
+            "old_name": name, "name": target, "sha": new_info["sha"],
+            "commit": commit, "annotated": new_info["annotated"], "renamed": True,
+            "noop": False, "remotes": [x["remote"] for x in created],
+            "old_remaining": old_remaining, "local_delete_error": local_delete_error,
+        }
+    finally:
+        _delete_temp_tag(repo, temp)
 
 
 def delete_branch(repo: Path, name: str | None, force: bool = False) -> dict:
@@ -1926,9 +2746,9 @@ def stash_push(repo: Path, message: str | None, include_untracked: bool = False,
 
 def _stash_show(repo: Path, flag: str, ref: str) -> str:
     try:
-        return run_git_text(repo, ["stash", "show", "--include-untracked", flag, ref])
+        return run_git_text(repo, ["stash", "show", "--include-untracked", "-z", flag, ref])
     except ApiError:
-        return run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", flag, "-r", f"{ref}^1", ref])
+        return run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", flag, "-r", "-z", f"{ref}^1", ref])
 
 
 def stash_detail(repo: Path, ref: str | None) -> dict:
@@ -1940,22 +2760,10 @@ def stash_detail(repo: Path, ref: str | None) -> dict:
     sha, subject, date = parts[:3]
     name_status = _stash_show(repo, "--name-status", ref)
     numstat = _stash_show(repo, "--numstat", ref)
-    adds: dict[str, tuple[int | None, int | None]] = {}
-    for line in numstat.splitlines():
-        cols = line.split("\t")
-        if len(cols) >= 3:
-            a, d, p = cols[0], cols[1], cols[2]
-            adds[p] = (int(a) if a.isdigit() else None, int(d) if d.isdigit() else None)
+    adds = _parse_numstat_z(numstat)
     files = []
     seen: set[str] = set()
-    for line in name_status.splitlines():
-        cols = line.split("\t")
-        if len(cols) >= 4 and cols[0].startswith("R"):
-            status, old, path = "R", cols[1], cols[2]
-        elif len(cols) >= 2:
-            status, old, path = cols[0][:1], None, cols[-1]
-        else:
-            continue
+    for status, old, path in _parse_name_status_z(name_status):
         if path in seen:
             continue
         seen.add(path)
@@ -1974,24 +2782,66 @@ def stash_diff(repo: Path, ref: str | None, path: str | None) -> dict:
     ref = _stash_ref(ref)
     if not path:
         raise ApiError(400, "path_required", "缺少文件路径")
-    old_text = ""
-    try:
-        old_text = run_git_text(repo, ["show", f"{ref}^1:{path}"])
-    except ApiError:
-        old_text = ""
-    try:
-        new_text = run_git_text(repo, ["show", f"{ref}:{path}"])
-    except ApiError:
-        try:
-            new_text = run_git_text(repo, ["show", f"{ref}^3:{path}"])
-        except ApiError:
-            new_text = ""
-    binary = _looks_binary(old_text.encode("utf-8", errors="replace")) or _looks_binary(new_text.encode("utf-8", errors="replace"))
+    rel = _rel_path(path)
+    resolve_file(repo, rel, must_exist=False)
+    old_spec = f"{ref}^1:{rel}"
+    new_spec = f"{ref}:{rel}"
+    if _rev_blob_id(repo, new_spec) is None:
+        new_spec = f"{ref}^3:{rel}"
+    old_size = _git_blob_size(repo, old_spec)
+    new_size = _git_blob_size(repo, new_spec)
+    old_data = _read_side_bytes(repo, old_spec, None, old_size)
+    new_data = _read_side_bytes(repo, new_spec, None, new_size)
+    kind = kind_for_path(rel)
+    old_lfs = _side_is_lfs(repo, old_spec, old_size)
+    new_lfs = _side_is_lfs(repo, new_spec, new_size)
+    if old_lfs or new_lfs:
+        if kind in (None, "svg"):
+            kind = "lfs"
+    large = (
+        kind in (None, "svg")
+        and (
+            (old_size is not None and old_size > MAX_TEXT_BYTES)
+            or (new_size is not None and new_size > MAX_TEXT_BYTES)
+        )
+    )
+    binary = (
+        kind in ("image", "pdf", "lfs")
+        or _looks_binary(old_data or b"")
+        or _looks_binary(new_data or b"")
+    )
+    if binary or large:
+        return {
+            "path": rel,
+            "old_text": None,
+            "new_text": None,
+            "binary": True,
+            "kind": kind,
+            "mime": _mime_for_kind(kind, rel),
+            "old_size": old_size,
+            "new_size": new_size,
+            "old_lfs": old_lfs,
+            "new_lfs": new_lfs,
+            "large_text": large,
+            "hunks": [],
+            "diff_summary": None,
+        }
+    old_text = _decode_bytes(old_data)
+    new_text = _decode_bytes(new_data)
     return {
-        "path": path,
-        "old_text": None if binary else _normalize_newlines(old_text),
-        "new_text": None if binary else _normalize_newlines(new_text),
-        "binary": binary,
+        "path": rel,
+        "old_text": old_text,
+        "new_text": new_text,
+        "binary": False,
+        "kind": kind,
+        "mime": _mime_for_kind(kind, rel),
+        "old_size": old_size,
+        "new_size": new_size,
+        "old_lfs": old_lfs,
+        "new_lfs": new_lfs,
+        "large_text": False,
+        "hunks": diff_hunks(old_text, new_text),
+        "diff_summary": None,
     }
 
 
@@ -2021,6 +2871,148 @@ def _remote_exists(repo: Path, remote: str) -> bool:
         return False
 
 
+def _remote_text(exc: ApiError) -> str:
+    return (exc.message or "").strip()
+
+
+def _has_any(text: str, needles: tuple[str, ...]) -> bool:
+    low = text.lower()
+    return any(needle in low for needle in needles)
+
+
+_PUSH_REJECTED = (
+    "non-fast-forward", "fetch first", "updates were rejected",
+)
+_PUSH_STALE = (
+    "cannot lock ref", "stale info",
+)
+_PUSH_PROTECTED = (
+    "protected branch", "pre-receive hook declined", "gh006",
+    "you are not allowed to push code to protected branches",
+)
+_AUTH_FAILED = (
+    "authentication failed", "could not read username", "could not read password",
+    "permission denied", "access denied", "invalid username or password",
+    "invalid credentials", "repository not found",
+    "the requested url returned error: 401", "the requested url returned error: 403",
+)
+_NETWORK_FAILED = (
+    "could not resolve host", "could not resolve", "connection timed out",
+    "connection refused", "failed to connect", "unable to access",
+    "network is unreachable", "temporary failure in name resolution",
+    "ssl certificate", "ssl_error", "ssl routines", "ssl connect",
+    "tls connect", "tls handshake", "tls error", "schannel",
+    "rpc failed", "early eof", "recv failure", "the remote end hung up",
+    "connection reset",
+)
+_PULL_DIVERGED = (
+    "not possible to fast-forward", "non-fast-forward", "diverging branches",
+    "need to specify how to reconcile divergent branches",
+)
+_PULL_DIRTY = (
+    "your local changes", "would be overwritten by merge",
+    "please commit your changes or stash them", "uncommitted changes",
+    "unstaged changes",
+)
+_PULL_UNRELATED = ("refusing to merge unrelated histories",)
+_PULL_NO_UPSTREAM = (
+    "there is no tracking information for the current branch",
+    "but did not specify a branch",
+)
+
+
+def _classify_push_error(exc: ApiError) -> ApiError:
+    detail = _remote_text(exc)
+    if exc.code == "git_timeout":
+        return ApiError(504, "network_failed", "推送超时，远端没有响应。检查网络后再试。", detail)
+    if _has_any(detail, _PUSH_REJECTED):
+        return ApiError(
+            409, "push_rejected",
+            "远端有你本地没有的提交，推送被拒绝。先拉取或合并后再推；本工具不会强推。",
+            detail,
+        )
+    if _has_any(detail, _PUSH_STALE):
+        return ApiError(
+            409, "push_stale",
+            "远端引用正在被其他操作更新，这次推送没有抢到。稍后重试。",
+            detail,
+        )
+    if _has_any(detail, _PUSH_PROTECTED):
+        return ApiError(
+            403, "push_protected",
+            "远端分支受保护，不能直接推送。请换一个分支，或先在远端解除保护。",
+            detail,
+        )
+    if "failed to push some refs" in detail.lower():
+        return ApiError(
+            409, "push_rejected",
+            "远端拒绝了这次推送。先抓取并检查本地与远端的差异，再决定拉取或合并。",
+            detail,
+        )
+    if _has_any(detail, _AUTH_FAILED):
+        return ApiError(
+            401, "push_auth",
+            "远端认证失败。请先在终端确认已登录，或检查远程地址和凭据。",
+            detail,
+        )
+    if _has_any(detail, _NETWORK_FAILED):
+        return ApiError(
+            502, "network_failed",
+            "连不上远端（网络、代理或 TLS 问题）。检查网络后再试。",
+            detail,
+        )
+    return ApiError(400, "push_failed", "推送没有完成。", detail)
+
+
+def _classify_pull_error(exc: ApiError) -> ApiError:
+    detail = _remote_text(exc)
+    if exc.code == "git_timeout":
+        return ApiError(504, "network_failed", "拉取超时，远端没有响应。检查网络后再试。", detail)
+    if _has_any(detail, _PULL_UNRELATED):
+        return ApiError(
+            409, "pull_unrelated",
+            "本地与远端的历史不相交，不能直接拉取。需要先确认如何处理这两段历史。",
+            detail,
+        )
+    if _has_any(detail, _PULL_NO_UPSTREAM):
+        return ApiError(
+            400, "pull_no_upstream",
+            "当前分支没有可用的远程跟踪分支。先关联远程分支，再拉取。",
+            detail,
+        )
+    if _has_any(detail, _PULL_DIVERGED):
+        return ApiError(
+            409, "pull_diverged",
+            "本地与远端已分叉，不能快进拉取。请先合并或处理本地提交；本工具不会自动 merge。",
+            detail,
+        )
+    if _has_any(detail, _PULL_DIRTY):
+        return ApiError(
+            409, "pull_dirty",
+            "本地有未提交的改动，拉取会覆盖它们。先提交或贮藏再拉取。",
+            detail,
+        )
+    if _has_any(detail, ("you have not concluded your merge", "unmerged files")):
+        return ApiError(
+            409, "pull_merge_pending",
+            "上一次合并还没有结束，先处理冲突或中止合并，再拉取。",
+            detail,
+        )
+    if _has_any(detail, _AUTH_FAILED):
+        return ApiError(
+            401, "pull_auth",
+            "远端认证失败。请先在终端确认已登录，或检查远程地址和凭据。",
+            detail,
+        )
+    if _has_any(detail, _NETWORK_FAILED):
+        return ApiError(
+            502, "network_failed",
+            "连不上远端（网络、代理或 TLS 问题）。检查网络后再试。",
+            detail,
+        )
+    return ApiError(400, "pull_failed", "拉取没有完成。", detail)
+
+
 def push(
     repo: Path, remote: str = "origin", branch: str | None = None, dest: str | None = None,
 ) -> dict:
@@ -2031,11 +3023,14 @@ def push(
         up_remote, up_branch = _branch_upstream_parts(repo, ref)
         dest = up_branch if up_remote == remote and up_branch else ref
     dest = _validate_branch_name(repo, dest, "远程分支名")
-    out = run_git_text(
-        repo,
-        ["push", "-u", remote, f"refs/heads/{ref}:refs/heads/{dest}"],
-        timeout=30,
-    )
+    try:
+        out = run_git_text(
+            repo,
+            ["push", "-u", remote, f"refs/heads/{ref}:refs/heads/{dest}"],
+            timeout=30,
+        )
+    except ApiError as exc:
+        raise _classify_push_error(exc) from exc
     return {"remote": remote, "branch": ref, "dest": dest, "output": out.strip()}
 
 
@@ -2059,7 +3054,7 @@ def pull(repo: Path, remote: str = "origin", branch: str | None = None) -> dict:
         else:
             out = run_git_text(repo, ["pull", "--ff-only", remote, ref], timeout=30)
     except ApiError as exc:
-        raise ApiError(409, "pull_not_ff", "本地与远程已分叉，请先处理；本工具不会自动 merge") from exc
+        raise _classify_pull_error(exc) from exc
     return {"remote": remote, "branch": ref, "upstream": target, "output": out.strip()}
 
 
@@ -2190,6 +3185,65 @@ def log(repo: Path, skip: int = 0, limit: int = 50, q: str = "", branch: str = "
     return {"commits": page, "has_more": skip + limit < total, "total": total}
 
 
+def _parse_name_status_z(raw: str) -> list[tuple[str, str | None, str]]:
+    """Parse `git diff-tree --name-status -z` output.
+
+    With -z, normal rows are ``status\\0path\\0`` and rename/copy rows are
+    ``Rxxx\\0old\\0new\\0``; paths are raw UTF-8 instead of C-quoted octal.
+    """
+    items = raw.split("\0")
+    out: list[tuple[str, str | None, str]] = []
+    i = 0
+    while i < len(items):
+        status = items[i]
+        i += 1
+        if not status:
+            continue
+        if status[0] in ("R", "C"):
+            if i + 1 >= len(items):
+                break
+            old, new = items[i], items[i + 1]
+            i += 2
+            out.append((status[0], old, new))
+        else:
+            if i >= len(items):
+                break
+            out.append((status[0], None, items[i]))
+            i += 1
+    return out
+
+
+def _parse_numstat_z(raw: str) -> dict[str, tuple[int | None, int | None]]:
+    """Parse `git diff-tree --numstat -z` output.
+
+    Normal rows are ``adds\\tdeletes\\tpath\\0``; rename/copy rows are
+    ``adds\\tdeletes\\t\\0old\\0new\\0`` and are keyed by the new path.
+    """
+    items = raw.split("\0")
+    out: dict[str, tuple[int | None, int | None]] = {}
+    i = 0
+    while i < len(items):
+        item = items[i]
+        i += 1
+        if not item:
+            continue
+        cols = item.split("\t")
+        if len(cols) < 3:
+            continue
+        a = int(cols[0]) if cols[0].isdigit() else None
+        d = int(cols[1]) if cols[1].isdigit() else None
+        path = "\t".join(cols[2:])
+        if path == "":
+            if i + 1 >= len(items):
+                break
+            new = items[i + 1]
+            i += 2
+            out[new] = (a, d)
+        else:
+            out[path] = (a, d)
+    return out
+
+
 def commit_detail(repo: Path, commit_hash: str | None) -> dict:
     if not commit_hash:
         raise ApiError(400, "commit_required", "缺少 hash")
@@ -2199,24 +3253,16 @@ def commit_detail(repo: Path, commit_hash: str | None) -> dict:
     if len(parts) < 7:
         raise ApiError(404, "commit_not_found", "找不到这个提交")
     sha, parents, author, email, date, subject, body = parts[:7]
-    name_status = run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-m", commit_hash])
-    numstat = run_git_text(repo, ["diff-tree", "--root", "--no-commit-id", "--numstat", "-r", "-m", commit_hash])
-    adds: dict[str, tuple[int | None, int | None]] = {}
-    for line in numstat.splitlines():
-        cols = line.split("\t")
-        if len(cols) >= 3:
-            a, d, p = cols[0], cols[1], cols[2]
-            adds[p] = (int(a) if a.isdigit() else None, int(d) if d.isdigit() else None)
+    name_status = run_git_text(repo, [
+        "diff-tree", "--root", "--no-commit-id", "--name-status", "-r", "-m", "-z", commit_hash,
+    ])
+    numstat = run_git_text(repo, [
+        "diff-tree", "--root", "--no-commit-id", "--numstat", "-r", "-m", "-z", commit_hash,
+    ])
+    adds = _parse_numstat_z(numstat)
     files = []
     seen: set[str] = set()
-    for line in name_status.splitlines():
-        cols = line.split("\t")
-        if len(cols) >= 4 and cols[0].startswith("R"):
-            status, old, p = "R", cols[1], cols[2]
-        elif len(cols) >= 2:
-            status, old, p = cols[0][:1], None, cols[-1]
-        else:
-            continue
+    for status, old, p in _parse_name_status_z(name_status):
         if p in seen:
             continue
         seen.add(p)
@@ -2598,9 +3644,12 @@ def _parse_numstat(raw: str) -> dict | None:
 
 def _numstat_for_mode(repo: Path, rel: str, mode: str) -> dict | None:
     try:
+        unmerged = _is_unmerged(repo, rel)
         if mode == "staged":
+            if unmerged:
+                return None
             raw = run_git_text(repo, ["diff", "--cached", "--numstat", "--", rel])
-        elif mode == "all":
+        elif mode == "all" or (mode == "unstaged" and unmerged):
             raw = run_git_text(repo, ["diff", "--numstat", "HEAD", "--", rel])
         else:
             raw = run_git_text(repo, ["diff", "--numstat", "--", rel])
@@ -2632,14 +3681,25 @@ def file_hunks(repo: Path, rel: str | None, mode: str = "unstaged",
     if old_real:
         resolve_file(repo, old_real, must_exist=False)
     kind = kind_for_path(rel)
+    conflict_base = None
+    if _is_unmerged(repo, old_real or rel):
+        conflict_base = _conflict_base_spec(repo, old_real or rel)
     if mode == "all":
         old_spec, new_spec = f"HEAD:{old_real or rel}", None
         old_path, new_path = None, path
     elif mode == "unstaged":
-        old_spec, new_spec = (f"HEAD:{old_real}" if old_real else f":{rel}"), None
-        old_path, new_path = None, path
+        if old_real:
+            old_spec = f"HEAD:{old_real}"
+        elif conflict_base:
+            old_spec = conflict_base
+        else:
+            old_spec = f":{rel}"
+        new_spec, old_path, new_path = None, None, path
     else:
-        old_spec, new_spec = f"HEAD:{old_real or rel}", f":{rel}"
+        if conflict_base:
+            old_spec = new_spec = conflict_base
+        else:
+            old_spec, new_spec = f"HEAD:{old_real or rel}", f":{rel}"
         old_path = new_path = None
     old_size = _work_size(path) if old_spec is None else _git_blob_size(repo, old_spec)
     new_size = _work_size(path) if new_spec is None else _git_blob_size(repo, new_spec)
@@ -2843,6 +3903,11 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
         raise ApiError(400, "path_required", "缺少文件路径")
     if action not in ("stage", "unstage", "discard"):
         raise ApiError(400, "bad_action", "action 只能是 stage/unstage/discard")
+    if _is_unmerged(repo, rel):
+        raise ApiError(
+            409, "unmerged_path",
+            "冲突文件不能按行暂存或丢弃；请编辑后整体标记冲突已解决",
+        )
     old_sel = _line_set(old_lines)
     new_sel = _line_set(new_lines)
     if not old_sel and not new_sel:
@@ -2888,7 +3953,11 @@ def git_edit_lines(repo: Path, rel: str | None, action: str | None,
             if write_eol != "\n":
                 out_text = out_text.replace("\n", write_eol)
             _atomic_write(path, out_text.encode("utf-8"))
-        return {"path": rel, "action": action, "work_sha": _sha256_file(path)}
+        clean = _normalize_newlines(result) == _normalize_newlines(_text_or_empty(index))
+        if not result and index is None:
+            clean = not path.exists()
+        return {"path": rel, "action": action, "clean": clean,
+                "work_sha": _sha256_file(path)}
     if action == "stage" and not result and not path.exists():
         _remove_from_index(repo, rel)
         return {"path": rel, "action": action, "index_sha": None, "work_sha": None}
@@ -2926,6 +3995,23 @@ def discard_paths(repo: Path, paths: list[str], merge_moves: bool = False) -> di
             removed.add((old, new))
             done.append(rel)
             continue
+        if _is_unmerged(repo, rel):
+            # Recreate the conflicted working file from the merge stages.
+            # `git checkout HEAD -- rel` would fail ("path is unmerged") and
+            # must never fall through to deleting the file.  Some conflict
+            # shapes only have one stage (one side deleted the file), and
+            # `checkout --merge` then refuses to run; restore that stage.
+            try:
+                run_git_text(repo, ["checkout", "--merge", "--", rel])
+            except ApiError:
+                for stage in ("2", "3", "1"):
+                    if _rev_blob_id(repo, f":{stage}:{rel}") is not None:
+                        run_git_text(repo, [
+                            "checkout-index", "-f", f"--stage={stage}", "--", rel,
+                        ])
+                        break
+            done.append(rel)
+            continue
         try:
             run_git_text(repo, ["ls-files", "--error-unmatch", "--", rel])
             tracked = True
@@ -2955,16 +4041,107 @@ def discard_paths(repo: Path, paths: list[str], merge_moves: bool = False) -> di
             if (p["old"], p["new"]) not in removed
         ]
         _save_move_pairs(repo, kept)
-    return {"paths": done}
+    _forget_resolved(repo, paths)
+    for rel in done:
+        if _is_unmerged(repo, rel):
+            continue
+        try:
+            run_git_text(repo, ["update-index", "-q", "--refresh", "--", rel])
+        except ApiError:
+            pass
+    still_unmerged = {rel for rel in done if _is_unmerged(repo, rel)}
+    return {"paths": done, "clean": [rel for rel in done if rel not in still_unmerged]}
 
 
-def _open_in_file_manager(target: Path) -> None:
-    if os.name == "nt":
-        os.startfile(str(target))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(target)])
-    else:
-        subprocess.Popen(["xdg-open", str(target)])
+def _force_foreground(hwnd: int) -> None:
+    import win32con
+    import win32gui
+    import win32process
+
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    except Exception:
+        pass
+    fg = win32gui.GetForegroundWindow()
+    if fg == hwnd:
+        return
+    attached = False
+    fg_tid = target_tid = 0
+    try:
+        fg_tid, _ = win32process.GetWindowThreadProcessId(fg)
+        target_tid, _ = win32process.GetWindowThreadProcessId(hwnd)
+        if fg_tid and target_tid and fg_tid != target_tid:
+            win32process.AttachThreadInput(fg_tid, target_tid, True)
+            attached = True
+        win32gui.BringWindowToTop(hwnd)
+        win32gui.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    finally:
+        if attached:
+            try:
+                win32process.AttachThreadInput(fg_tid, target_tid, False)
+            except Exception:
+                pass
+
+
+def _activate_explorer_window(target: Path, timeout: float = 1.5) -> None:
+    """Bring the Explorer window for *target* to the foreground.
+
+    Windows often lets a folder opened by a background server appear behind
+    the browser.  Shell.Application exposes every Explorer window together
+    with its folder path and HWND, so activate the exact window instead of
+    relying on Explorer's default focus behaviour.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import pythoncom
+        from win32com.client import Dispatch
+    except Exception:
+        return
+    try:
+        pythoncom.CoInitialize()
+    except Exception:
+        pass
+    try:
+        shell = Dispatch("Shell.Application")
+        wanted = os.path.normcase(os.path.normpath(str(target)))
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                windows = shell.Windows()
+            except Exception:
+                windows = []
+            for window in windows:
+                try:
+                    folder = window.Document.Folder
+                    path = folder.Self.Path
+                except Exception:
+                    continue
+                if not path:
+                    continue
+                got = os.path.normcase(os.path.normpath(str(path)))
+                if got != wanted:
+                    continue
+                try:
+                    hwnd = int(window.HWND)
+                except Exception:
+                    hwnd = 0
+                if hwnd:
+                    _force_foreground(hwnd)
+                    return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.08)
+    except Exception:
+        return
+    finally:
+        try:
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
 
 
 def open_folder(repo: Path, rel: str | None = None) -> dict:
@@ -2976,5 +4153,11 @@ def open_folder(repo: Path, rel: str | None = None) -> dict:
             target = repo
     target = target.resolve()
     target.relative_to(repo.resolve())
-    _open_in_file_manager(target)
+    if os.name == "nt":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+        _activate_explorer_window(target)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
     return {"path": str(target)}

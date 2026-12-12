@@ -56,6 +56,32 @@ class HistoryOpsTests(unittest.TestCase):
             self.assertIn("TWO", diff["new_text"])
             self.assertIn("two", diff["old_text"])
 
+    def test_commit_detail_keeps_unicode_paths_and_hunks(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            name = "AGENTS-备选条目.off.md"
+            write(repo / name, "one\ntwo\n")
+            git(repo, "add", name)
+            git(repo, "commit", "-q", "-m", "unicode path")
+            head = git(repo, "rev-parse", "HEAD").strip()
+            d = git_ops.commit_detail(repo, head)
+            files = {f["path"]: f for f in d["files"]}
+            self.assertIn(name, files)
+            self.assertEqual(files[name]["additions"], 2)
+            h = git_ops.commit_hunks(repo, head, name)
+            self.assertFalse(h["binary"])
+            self.assertTrue(h["hunks"])
+
+    def test_name_status_and_numstat_z_rename_rows(self):
+        self.assertEqual(
+            git_ops._parse_name_status_z("R100\0old\0new\0"),
+            [("R", "old", "new")],
+        )
+        self.assertEqual(
+            git_ops._parse_numstat_z("0\t0\t\0old\0new\0"),
+            {"new": (0, 0)},
+        )
+
     def test_branches_include_dirty_count(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
@@ -95,6 +121,29 @@ class HistoryOpsTests(unittest.TestCase):
             paths = [f["path"] for f in git_ops.stash_detail(repo, ref)["files"]]
             self.assertEqual(paths, ["a.txt"])
 
+    def test_stash_detail_keeps_unicode_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            repo = make_repo(Path(td))
+            name = "暂存-中文.txt"
+            write(repo / name, "one\n")
+            git(repo, "add", name)
+            git(repo, "commit", "-m", "add unicode file")
+            write(repo / name, "one\ntwo\n")
+            git_ops.stash_push(repo, "unicode stash")
+            ref = git_ops.stash_list(repo)["stashes"][0]["ref"]
+            detail = git_ops.stash_detail(repo, ref)
+            self.assertEqual([f["path"] for f in detail["files"]], [name])
+            diff = git_ops.stash_diff(repo, ref, name)
+            self.assertIn("two", diff["new_text"])
+            self.assertTrue(diff["hunks"])
+            self.assertIn("two", "".join(
+                row.get("text", "") for row in diff["hunks"][0]["rows"]
+            ))
+            old_data, _ = git_ops.read_blob(repo, name, "old", stash_ref=ref)
+            new_data, _ = git_ops.read_blob(repo, name, "new", stash_ref=ref)
+            self.assertIn(b"one", old_data)
+            self.assertIn(b"two", new_data)
+
     def test_stash_selected_untracked(self):
         with tempfile.TemporaryDirectory() as td:
             repo = make_repo(Path(td))
@@ -106,6 +155,8 @@ class HistoryOpsTests(unittest.TestCase):
             ref = git_ops.stash_list(repo)["stashes"][0]["ref"]
             paths = [f["path"] for f in git_ops.stash_detail(repo, ref)["files"]]
             self.assertIn("new.txt", paths)
+            data, _ = git_ops.read_blob(repo, "new.txt", "new", stash_ref=ref)
+            self.assertEqual(data, b"new\n")
             git_ops.stash_apply(repo, ref, pop=True)
 
     def test_stash_include_untracked(self):

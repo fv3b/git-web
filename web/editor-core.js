@@ -10,6 +10,46 @@
     return binding && binding.run;
   }
 
+  // Select every exact occurrence of the current selection.
+  // Ctrl+Shift+D is not in the OpenCode browser pane's reserved shortcut list
+  // (unlike Alt+F3 and Ctrl+Shift+L). CodeMirror only keeps multiple ranges
+  // when the editor state allows them; see EditorState.allowMultipleSelections
+  // in extensions().
+  function selectAllOccurrences(view) {
+    if (!view) return false;
+    const state = view.state;
+    if (state.selection.ranges.length > 1) return false;
+    let from = state.selection.main.from;
+    let to = state.selection.main.to;
+    if (from === to && typeof state.wordAt === "function") {
+      const word = state.wordAt(from);
+      if (!word || word.from === word.to) return false;
+      from = word.from;
+      to = word.to;
+    }
+    const needle = state.sliceDoc(from, to);
+    if (!needle) return false;
+    const text = state.doc.toString();
+    const found = [];
+    let at = 0;
+    while (found.length < 1000) {
+      const hit = text.indexOf(needle, at);
+      if (hit < 0) break;
+      found.push({ from: hit, to: hit + needle.length });
+      at = hit + Math.max(1, needle.length);
+    }
+    if (!found.length) return false;
+    let main = found.findIndex((r) => r.from === from && r.to === to);
+    if (main < 0) main = 0;
+    const ES = state.selection.constructor;
+    if (!ES || !ES.create || !ES.range) return false;
+    view.dispatch({
+      selection: ES.create(found.map((r) => ES.range(r.from, r.to)), main),
+      userEvent: "select.search.matches",
+    });
+    return true;
+  }
+
   function extraBindings(CM, opts) {
     const o = opts || {};
     const out = [];
@@ -19,6 +59,7 @@
       out.push({ key: "Ctrl-Shift-z", run: redo });
     }
     if (CM.selectNextOccurrence) out.push({ key: "Mod-d", run: CM.selectNextOccurrence });
+    out.push({ key: "Ctrl-Shift-d", run: selectAllOccurrences });
     if (o.onSave) {
       out.push({
         key: "Mod-s",
@@ -32,7 +73,13 @@
 
   function extensions(CM, opts) {
     const o = opts || {};
+    // Keep only one select-all-matches shortcut: Ctrl+Shift+D below. The
+    // built-in Mod-Shift-l would be a second one (and is intercepted by the
+    // OpenCode browser pane), so drop just that binding.
+    const searchKeymap = (CM.searchKeymap || []).filter((b) => !b || b.key !== "Mod-Shift-l");
     const list = [
+      CM.EditorState && CM.EditorState.allowMultipleSelections
+        && CM.EditorState.allowMultipleSelections.of(true),
       CM.lineNumbers && CM.lineNumbers(),
       CM.history && CM.history(),
       CM.keymap && CM.keymap.of(CM.defaultKeymap),
@@ -41,14 +88,14 @@
       CM.drawSelection && CM.drawSelection(),
       CM.syntaxHighlighting && CM.defaultHighlightStyle && CM.syntaxHighlighting(CM.defaultHighlightStyle),
       CM.markdown && CM.markdown(),
-      CM.highlightSelectionMatches && CM.highlightSelectionMatches(),
+      CM.highlightSelectionMatches && CM.highlightSelectionMatches({ maxMatches: 500 }),
       CM.highlightSpecialChars && CM.highlightSpecialChars(),
       CM.highlightTrailingWhitespace && CM.highlightTrailingWhitespace(),
       CM.EditorView && CM.EditorView.lineWrapping,
       CM.rectangularSelection && CM.rectangularSelection(),
       CM.dropCursor && CM.dropCursor(),
       CM.search && CM.search({ top: true }),
-      CM.keymap && CM.searchKeymap && CM.keymap.of(CM.searchKeymap),
+      CM.keymap && searchKeymap.length && CM.keymap.of(searchKeymap),
       CM.keymap && CM.keymap.of(extraBindings(CM, o)),
     ].filter(Boolean);
     if (o.readOnly) {
@@ -164,6 +211,55 @@
     CM.customMergeDiff = wrapped;
   }
 
+  const FONT_KEY = "git-web.editorFontSize";
+  const FONT_DEFAULT = 13;
+  const FONT_MIN = 11;
+  const FONT_MAX = 18;
+
+  function fontSizeValue() {
+    try {
+      const n = parseFloat(localStorage.getItem(FONT_KEY));
+      if (Number.isFinite(n)) return Math.max(FONT_MIN, Math.min(FONT_MAX, n));
+    } catch (e) {}
+    return FONT_DEFAULT;
+  }
+  function applyFontSize(size) {
+    const root = document.documentElement;
+    if (!root || !root.style) return;
+    root.style.setProperty("--editor-font-size", `${size}px`);
+  }
+  function setFontSize(size) {
+    const n = Math.max(FONT_MIN, Math.min(FONT_MAX, Math.round(Number(size) || FONT_DEFAULT)));
+    try { localStorage.setItem(FONT_KEY, String(n)); } catch (e) {}
+    applyFontSize(n);
+    return n;
+  }
+  function bindFontSizeControl(root) {
+    const select = root.querySelector("#opt-font-size");
+    const refresh = () => {
+      const size = fontSizeValue();
+      applyFontSize(size);
+      if (select) select.value = String(size);
+    };
+    if (select && !select.options.length) {
+      for (let size = FONT_MIN; size <= FONT_MAX; size += 1) {
+        const option = document.createElement("option");
+        option.value = String(size);
+        option.textContent = String(size);
+        select.appendChild(option);
+      }
+    }
+    if (select) {
+      select.value = String(fontSizeValue());
+      select.onchange = () => { setFontSize(select.value); refresh(); };
+    }
+    window.addEventListener("storage", (e) => {
+      if (e.key === FONT_KEY) refresh();
+    });
+    refresh();
+  }
+  applyFontSize(fontSizeValue());
+
   const COPY_LINES_KEY = "git-web.copyWithLines";
   const COPY_DELETED_KEY = "git-web.copyWithDeleted";
 
@@ -204,41 +300,65 @@
     return withLines ? `${sign} ${String(num).padStart(4, " ")} ${text}` : text;
   }
 
-  function copySelection(view, CM) {
-    if (!view) return "";
-    const sel = view.state.selection.main;
-    if (sel.empty) return "";
-    const opts = copyOptions();
-    if (!opts.lines && !opts.deleted) return view.state.sliceDoc(sel.from, sel.to);
+  // Whether the selection covers whole lines. Copy options may only add
+  // hidden deleted lines when the user selected complete lines; a partial
+  // selection is copied exactly as selected.
+  function selectionLineInfo(view, sel) {
     const doc = view.state.doc;
     const [startLine, endLine] = lineRange(view, sel.from, sel.to);
+    const first = doc.line(startLine);
+    const last = doc.line(endLine);
+    const startsAtLine = sel.from === first.from;
+    const endsAtLine = sel.to === last.to
+      || sel.to === Math.min(doc.length, last.to + 1);
+    return { doc, startLine, endLine, fullLines: startsAtLine && endsAtLine };
+  }
+
+  function copyRange(view, CM, sel, opts) {
+    const raw = view.state.sliceDoc(sel.from, sel.to);
+    if (!opts.lines && !opts.deleted) return raw;
+
     let chunks = [];
     let orig = null;
-    try {
-      const g = CM.getChunks ? CM.getChunks(view.state) : null;
-      chunks = (g && g.chunks) || [];
-    } catch (e) { chunks = []; }
-    if (CM.getOriginalDoc) {
+    if (opts.lines || opts.deleted) {
+      try {
+        const g = CM.getChunks ? CM.getChunks(view.state) : null;
+        chunks = (g && g.chunks) || [];
+      } catch (e) { chunks = []; }
+    }
+    if (opts.deleted && CM.getOriginalDoc) {
       try { orig = CM.getOriginalDoc(view); } catch (e) {}
       if (!orig) {
         try { orig = CM.getOriginalDoc(view.state); } catch (e) {}
       }
     }
+    // The plain editor has no merge baseline. "含删除行" must never turn a
+    // normal text selection into whole-line copying there.
+    const deleted = !!(opts.deleted && orig && chunks.length);
+    if (!opts.lines && !deleted) return raw;
+
+    const { doc, startLine, endLine, fullLines } = selectionLineInfo(view, sel);
+    if (!opts.lines && !fullLines) return raw;
+
     const selectedChunks = [];
     const changedLines = new Set();
-    for (const c of chunks) {
-      if (!orig || c.fromB == null || c.toB == null) continue;
-      const a = doc.lineAt(c.fromB).number;
-      const b = doc.lineAt(Math.max(c.fromB, c.toB - 1)).number;
-      if (b < startLine || a > endLine) continue;
-      selectedChunks.push({ c, insertAt: Math.max(a, startLine) });
-      for (let l = Math.max(a, startLine); l <= Math.min(b, endLine); l++) changedLines.add(l);
+    if (chunks.length) {
+      for (const c of chunks) {
+        if (c.fromB == null || c.toB == null) continue;
+        const a = doc.lineAt(c.fromB).number;
+        const b = doc.lineAt(Math.max(c.fromB, c.toB - 1)).number;
+        if (b < startLine || a > endLine) continue;
+        for (let l = Math.max(a, startLine); l <= Math.min(b, endLine); l++) {
+          changedLines.add(l);
+        }
+        if (deleted && fullLines) selectedChunks.push({ c, insertAt: Math.max(a, startLine) });
+      }
     }
     selectedChunks.sort((a, b) => a.insertAt - b.insertAt);
     const out = [];
     let ci = 0;
     const emitDeleted = (chunk) => {
-      if (!opts.deleted || !orig) return;
+      if (!deleted || !orig) return;
       let text = "";
       try { text = orig.sliceString(chunk.fromA, chunk.toA); } catch (e) { return; }
       const lines = text.split(/\r?\n/);
@@ -254,12 +374,27 @@
         emitDeleted(selectedChunks[ci].c);
         ci++;
       }
-      const text = doc.line(l).text;
+      let text = doc.line(l).text;
+      if (!fullLines) {
+        const line = doc.line(l);
+        text = doc.sliceString(
+          Math.max(sel.from, line.from),
+          Math.min(sel.to, line.to),
+        );
+      }
       const sign = changedLines.has(l) ? "+" : " ";
       out.push(formatLine(sign, l, text, opts.lines));
     }
     while (ci < selectedChunks.length) { emitDeleted(selectedChunks[ci].c); ci++; }
     return out.join("\n");
+  }
+
+  function copySelection(view, CM) {
+    if (!view) return "";
+    const ranges = view.state.selection.ranges.filter((r) => !r.empty);
+    if (!ranges.length) return "";
+    const opts = copyOptions();
+    return ranges.map((r) => copyRange(view, CM, r, opts)).join("\n");
   }
 
   function markDeletedSelection(view, CM) {
@@ -272,7 +407,10 @@
     }
     const sel = view.state.selection.main;
     let range = null;
-    if (!sel.empty) range = lineRange(view, sel.from, sel.to);
+    if (!sel.empty) {
+      const info = selectionLineInfo(view, sel);
+      if (info.fullLines) range = [info.startLine, info.endLine];
+    }
     spans.forEach((el) => {
       let hit = false;
       if (range) {
@@ -327,6 +465,7 @@
   patchMergeDiff(window.CM);
   window.GitEditorCore = {
     extensions, extraBindings, copySelection, installCopy, bindCopyControls,
-    copyOptions, mergeDiff,
+    copyOptions, mergeDiff, selectAllOccurrences,
+    fontSize: fontSizeValue, setFontSize, bindFontSizeControl,
   };
 })();

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { statusBadge, statusLabel } = require("../web/badges.js");
+const { statusBadge, statusLabel, pendingBadge } = require("../web/badges.js");
 const { html } = require("../web/badges.js");
 
 test("file status badges use Chinese labels", () => {
@@ -28,6 +28,13 @@ test("status badge keeps code colors but not the letter", () => {
   assert.match(statusBadge("U"), />未跟踪</);
   assert.match(statusBadge("?"), /class="st st-u"/);
   assert.match(statusBadge("C"), />冲突</);
+});
+
+test("conflict badge is distinct and pending is separate", () => {
+  assert.match(statusBadge("C"), /class="st st-c"/);
+  assert.match(statusBadge("C"), />冲突</);
+  assert.match(pendingBadge(), /class="st st-pending"/);
+  assert.match(pendingBadge(), />待暂存</);
 });
 
 test("unlinked badge has no fake count", () => {

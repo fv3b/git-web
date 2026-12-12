@@ -4,13 +4,22 @@
   const $ = (id) => document.getElementById(id);
   const getTheme = () => (document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 
-  function mountEditor(host, { repo, path, readonly, view, autoReveal, onDirty, onState, onError }) {
+  function mountEditor(host, { repo, path, readonly, view, autoReveal, newFile, text, onDirty, onState, onError, onSaveAs, onShortcut, onDraft }) {
     const frame = document.createElement("iframe");
     frame.className = "editor-frame";
     frame.src = "/web/editor-frame.html";
     host.replaceChildren(frame);
     let ready = false;
+    let loaded = false;
     let pendingDiff = null;
+    let pendingGoto = null;
+    let activeState = true;
+    let saveSeq = 0;
+    const saveWaiters = new Map();
+    const settleSaves = (ok) => {
+      for (const resolve of saveWaiters.values()) resolve(ok);
+      saveWaiters.clear();
+    };
     const send = (type, payload = {}) => {
       if (frame.contentWindow) frame.contentWindow.postMessage({ source: "git-web-parent", type, ...payload }, "*");
     };
@@ -21,17 +30,43 @@
       if (msg.source !== "git-web-editor") return;
       if (msg.type === "ready") {
         ready = true;
+        loaded = false;
         const reveal = typeof autoReveal === "function" ? !!autoReveal() : !!autoReveal;
         send("init", {
           repo, path, readonly: !!readonly, view: pendingDiff || view || "all",
-          theme: getTheme(), autoReveal: reveal,
+          theme: getTheme(), autoReveal: reveal, newFile: !!newFile, text: text || "",
         });
+        send("setActive", { active: activeState });
+      } else if (msg.type === "loaded") {
+        loaded = true;
+        if (pendingGoto) {
+          send("goto", pendingGoto);
+          pendingGoto = null;
+        }
       } else if (msg.type === "dirty") {
         if (onDirty) onDirty(!!msg.dirty);
+      } else if (msg.type === "saveResult") {
+        const resolve = saveWaiters.get(msg.id);
+        if (resolve) {
+          saveWaiters.delete(msg.id);
+          resolve(!!msg.ok);
+        }
       } else if (msg.type === "saved" || msg.type === "changed" || msg.type === "binary") {
         if (onState) onState(msg);
+      } else if (msg.type === "saveAs") {
+        if (onSaveAs) onSaveAs(msg.text || "");
+      } else if (msg.type === "draft") {
+        if (onDraft) onDraft(msg.text || "");
+      } else if (msg.type === "shortcut") {
+        if (onShortcut) onShortcut(msg.name);
       } else if (msg.type === "toast") {
         window.GitWeb.toast(msg.message, msg.kind);
+      } else if (msg.type === "confirm") {
+        window.GitWeb.confirm(
+          msg.title || "确认",
+          msg.message || "",
+          { okLabel: msg.okLabel || "确定" },
+        ).then((ok) => send("confirmResult", { id: msg.id, ok: !!ok }));
       } else if (msg.type === "alert") {
         const body = document.createElement("p");
         body.className = "dialog-text";
@@ -62,8 +97,27 @@
       setAutoReveal: (on, revealNow) => send("setAutoReveal", { autoReveal: !!on, revealNow: !!revealNow }),
       refresh: () => send("refresh"),
       save: () => send("save"),
+      saveAndWait: () => new Promise((resolve) => {
+        const id = ++saveSeq;
+        const timer = setTimeout(() => {
+          if (saveWaiters.delete(id)) resolve(false);
+        }, 60000);
+        saveWaiters.set(id, (ok) => {
+          clearTimeout(timer);
+          resolve(ok);
+        });
+        send("saveNow", { id });
+      }),
+      setActive: (active) => { activeState = !!active; send("setActive", { active: activeState }); },
+      adoptPath: (path, text, sha) => send("adoptPath", { path, text, sha }),
+      gotoLine: (line, column) => {
+        const payload = { line, column };
+        if (loaded) send("goto", payload);
+        else pendingGoto = payload;
+      },
       destroy: () => {
         send("destroy");
+        settleSaves(false);
         window.removeEventListener("message", onMsg);
         window.removeEventListener("git-web:theme-changed", onTheme);
         frame.remove();

@@ -36,6 +36,14 @@
       ignoredTruncated: false,
       openDirs: new Set(), closedDirs: new Set(),
       diffView: "all",
+      paneMode: "files",
+      search: {
+        q: "", case: false, word: false, regex: false, untracked: true,
+        include: "", exclude: "", results: null, loading: false, error: "",
+        token: 0, collapsed: new Set(),
+      },
+      quickOpen: false, quickIndex: 0,
+      copyPaths: [], newSeq: 0, sessionDraftsDropped: false,
     };
     const svgTabs = new Set();
     root.innerHTML = `
@@ -43,6 +51,7 @@
         <aside class="file-pane">
           <div class="pane-head">
             <input id="file-filter" placeholder="过滤文件" autocomplete="off">
+            <button id="btn-search" class="icon-btn" title="全文搜索（Ctrl+Shift+F）" aria-label="全文搜索">⌕</button>
             <button id="btn-refresh-tree" class="icon-btn" title="刷新">↻</button>
             <button id="btn-new-file" class="icon-btn" title="新建文件">＋</button>
           </div>
@@ -56,12 +65,32 @@
             <button class="icon-btn text-btn" id="tree-collapse" title="全部折叠">折叠</button>
             <button class="icon-btn" id="tree-filter-menu" title="显示选项">⋯</button>
           </div>
+          <div id="search-pane" class="search-pane hidden">
+            <div class="search-bar">
+              <button id="search-back" class="icon-btn" title="返回文件" aria-label="返回文件">←</button>
+              <input id="search-input" placeholder="搜索全文" autocomplete="off">
+              <button id="search-clear" class="icon-btn" title="清空" aria-label="清空">×</button>
+            </div>
+            <div class="search-opts">
+              <button type="button" class="search-opt" data-opt="case" title="区分大小写">Aa</button>
+              <button type="button" class="search-opt" data-opt="word" title="整词匹配">W</button>
+              <button type="button" class="search-opt" data-opt="regex" title="正则表达式">.*</button>
+              <label class="search-check"><input id="search-untracked" type="checkbox" checked> 未跟踪文件</label>
+            </div>
+            <div class="search-scope">
+              <input id="search-include" placeholder="包含：*.js, src/**" autocomplete="off">
+              <input id="search-exclude" placeholder="排除：vendor/**, dist/**" autocomplete="off">
+            </div>
+            <div id="search-status" class="hint"></div>
+            <div id="search-results" class="search-results"></div>
+          </div>
           <div id="file-tree" class="file-tree"></div>
         </aside>
         <div class="split-v" id="worktree-split-v" role="separator" aria-orientation="vertical" title="拖动调整文件树宽度"></div>
         <section class="editor-pane">
           <div class="editor-toolbar">
             <div id="doc-tabs" class="doc-tabs"></div>
+            <button id="btn-new-tab" class="icon-btn" title="新建标签页（保存时创建文件）" aria-label="新建标签页">＋</button>
             <span class="sp"></span>
             <span class="hint" id="diff-label">差异</span>
             <span class="diff-switch" id="diff-switch">
@@ -74,6 +103,12 @@
           </div>
           <div id="editor-host" class="editor-host"><div class="hint pad">选择左侧文件开始编辑</div></div>
         </section>
+        <div id="quick-open" class="quick-open hidden">
+          <div class="quick-open-box">
+            <input id="quick-open-input" placeholder="输入文件名或路径，回车打开" autocomplete="off">
+            <div id="quick-open-list" class="quick-open-list"></div>
+          </div>
+        </div>
       </div>`;
 
     const $ = (id) => root.querySelector("#" + id);
@@ -128,6 +163,7 @@
     function visibleFiles() {
       let files = state.files;
       if (state.mode === "changed") files = files.filter((f) => f.status && f.status !== "I");
+      else files = files.filter((f) => f.exists !== false);
       if (state.filter) files = files.filter((f) => f.path.toLowerCase().includes(state.filter));
       return files;
     }
@@ -181,16 +217,19 @@
       const row = document.createElement("div");
       row.className = "tree-row file-row" + (flat ? " flat-row" : "") +
         (state.selected.has(f.path) ? " sel" : "") +
-        (state.active === f.path ? " active" : "");
+        (state.active === f.path ? " active" : "") +
+        (f.status === "C" ? " conflict-row" : "") +
+        (f.resolved ? " resolved-conflict" : "");
       row.dataset.path = f.path;
       row.title = f.old_path ? `${f.old_path} → ${f.path}` : f.path;
       row.draggable = state.layout === "tree";
       const name = f.path.split("/").pop();
       const dir = f.path.slice(0, Math.max(0, f.path.length - name.length));
       const kindBadge = fileKindBadge(f);
+      const pendingBadge = f.resolved ? window.GitBadges.pendingBadge() : "";
       row.innerHTML = flat
-        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}`
-        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}`;
+        ? `<span class="fname">${esc(name)}</span><span class="flat-dir">${esc(dir)}</span>${statusBadge(f.status)}${pendingBadge}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}`
+        : `<span class="fname">${esc(name)}</span>${statusBadge(f.status)}${pendingBadge}${kindBadge ? `<span class="st st-bin">${kindBadge}</span>` : ""}${f.old_path ? `<span class="move-from" title="从 ${esc(f.old_path)} 移动到 ${esc(f.path)}">← ${esc(f.old_path)}</span>` : ""}`;
       row.onclick = (e) => {
         const additive = e.ctrlKey || e.metaKey;
         const range = e.shiftKey;
@@ -376,6 +415,9 @@
         head.oncontextmenu = (e) => {
           e.preventDefault();
           const now = isOpen(dirPath);
+          const prefix = dirPath + "/";
+          const onDisk = state.files.some((f) => f.path.startsWith(prefix) && f.exists !== false)
+            || (state.dirs || []).some((d) => d === dirPath || d.startsWith(prefix));
           const toggle = () => {
             if (isOpen(dirPath)) { state.closedDirs.add(dirPath); state.openDirs.delete(dirPath); }
             else { state.openDirs.add(dirPath); state.closedDirs.delete(dirPath); }
@@ -388,7 +430,12 @@
             { label: "查看目录历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: dirPath }) },
             { label: "打开此文件夹", run: () => openFolder(dirPath) },
             null,
+            { label: "复制文件夹", run: () => copyPaths([dirPath]) },
+            { label: "创建副本", run: () => duplicatePath(dirPath) },
+            ...(state.copyPaths.length ? [{ label: "粘贴到此处", run: () => copyInto(dirPath) }] : []),
+            null,
             { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(dirPath) },
+            ...(onDisk ? [{ label: "删除文件夹…", danger: true, run: () => deleteDir(dirPath) }] : []),
           ]);
         };
         dir.append(head, body);
@@ -418,6 +465,302 @@
       syncDiffControls();
     }
 
+    let searchTimer = null;
+    let sessionTimer = null;
+
+    function sessionKey() {
+      return "git-web.session." + repo;
+    }
+
+    function readSession() {
+      try {
+        const data = JSON.parse(localStorage.getItem(sessionKey()) || "null");
+        return data && typeof data === "object" ? data : {};
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function persistSession() {
+      try {
+        let tabs = [];
+        let dropped = false;
+        for (const tab of state.tabs) {
+          if (tab.newFile) {
+            const text = tab.draftText || "";
+            if (text.length > 500000) { dropped = true; continue; }
+            tabs.push({
+              untitled: true, id: tab.path,
+              name: tab.displayName || "未命名", text,
+            });
+          } else {
+            tabs.push({ path: tab.path });
+          }
+        }
+        const active = state.tabs.some((t) => t.path === state.active) ? state.active : "";
+        let payload = JSON.stringify({ tabs, active });
+        if (payload.length > 4_000_000) {
+          dropped = true;
+          tabs = tabs.filter((t) => !t.untitled);
+          payload = JSON.stringify({ tabs, active: tabs.some((t) => t.path === active) ? active : "" });
+        }
+        localStorage.setItem(sessionKey(), payload);
+        state.sessionDraftsDropped = dropped;
+      } catch (e) {
+        state.sessionDraftsDropped = true;
+      }
+    }
+
+    function scheduleSession() {
+      clearTimeout(sessionTimer);
+      sessionTimer = setTimeout(persistSession, 150);
+    }
+
+    async function restoreSession() {
+      const saved = readSession();
+      const known = new Set(state.files.map((f) => f.path));
+      const entries = (Array.isArray(saved.tabs) ? saved.tabs : [])
+        .map((item) => (typeof item === "string" ? { path: item } : item))
+        .filter((item) => item && (item.untitled || (typeof item.path === "string" && known.has(item.path))))
+        .slice(0, 20);
+      for (const item of entries) {
+        if (!item.untitled) continue;
+        const match = /^__new__(\d+)$/.exec(item.id || "");
+        if (match) state.newSeq = Math.max(state.newSeq, Number(match[1]) || 0);
+      }
+      if (entries.length) host.replaceChildren();
+      for (const item of entries) {
+        if (item.untitled) {
+          const id = item.id || `__new__${++state.newSeq}`;
+          if (!state.tabs.some((t) => t.path === id)) {
+            createTab(id, null, {
+              newFile: true,
+              displayName: item.name || "未命名",
+              text: item.text || "",
+            });
+          }
+        } else if (!state.tabs.some((t) => t.path === item.path)) {
+          createTab(item.path);
+        }
+      }
+      if (saved.active && state.tabs.some((t) => t.path === saved.active)) activate(saved.active);
+    }
+
+    function setPaneMode(mode) {
+      state.paneMode = mode === "search" ? "search" : "files";
+      const searching = state.paneMode === "search";
+      $("file-filter").classList.toggle("hidden", searching);
+      $("btn-search").hidden = searching;
+      $("btn-refresh-tree").hidden = searching;
+      $("btn-new-file").hidden = searching;
+      const toolbar = $("file-mode").closest(".tree-toolbar");
+      if (toolbar) toolbar.classList.toggle("hidden", searching);
+      $("file-tree").classList.toggle("hidden", searching);
+      $("search-pane").classList.toggle("hidden", !searching);
+      if (searching) {
+        $("search-input").value = state.search.q;
+        $("search-input").focus();
+        if (state.search.q) scheduleSearch(0);
+        else renderSearch();
+      } else {
+        $("file-filter").focus();
+      }
+    }
+
+    function syncSearchOptions() {
+      root.querySelectorAll(".search-opt").forEach((b) => {
+        b.classList.toggle("on", !!state.search[b.getAttribute("data-opt")]);
+      });
+      $("search-untracked").checked = state.search.untracked;
+      $("search-include").value = state.search.include;
+      $("search-exclude").value = state.search.exclude;
+    }
+
+    function scheduleSearch(delay) {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(runSearch, delay == null ? 300 : delay);
+    }
+
+    async function runSearch() {
+      const query = $("search-input").value.trim();
+      state.search.q = query;
+      const token = ++state.search.token;
+      if (!query) {
+        state.search.results = null;
+        state.search.loading = false;
+        state.search.error = "";
+        renderSearch();
+        return;
+      }
+      state.search.loading = true;
+      state.search.error = "";
+      renderSearch();
+      try {
+        const data = await get("/api/search", {
+          repo, q: query,
+          case: state.search.case ? 1 : 0,
+          word: state.search.word ? 1 : 0,
+          regex: state.search.regex ? 1 : 0,
+          untracked: state.search.untracked ? 1 : 0,
+          include: state.search.include,
+          exclude: state.search.exclude,
+          max: 500,
+        });
+        if (token !== state.search.token) return;
+        state.search.results = data;
+      } catch (e) {
+        if (token !== state.search.token) return;
+        state.search.results = null;
+        state.search.error = e.message;
+      } finally {
+        if (token === state.search.token) {
+          state.search.loading = false;
+          renderSearch();
+        }
+      }
+    }
+
+    function searchHitHtml(match) {
+      const text = match.text || "";
+      const start = Number(match.match_start);
+      const len = Number(match.match_len);
+      if (!Number.isInteger(start) || !Number.isInteger(len) || len <= 0 || start < 0 || start + len > text.length) {
+        return esc(text);
+      }
+      return esc(text.slice(0, start))
+        + `<span class="search-hit">${esc(text.slice(start, start + len))}</span>`
+        + esc(text.slice(start + len));
+    }
+
+    function renderSearch() {
+      const status = $("search-status");
+      const list = $("search-results");
+      const s = state.search;
+      if (s.loading) status.textContent = "搜索中…";
+      else if (s.error) status.textContent = "搜索失败：" + s.error;
+      else if (!s.q) status.textContent = "输入关键词搜索整个仓库";
+      else if (s.results) {
+        const truncated = s.results.truncated ? "（结果过多，已截断）" : "";
+        status.textContent = `${s.results.files.length} 个文件，${s.results.total} 处匹配${truncated}`;
+      } else status.textContent = "";
+      list.replaceChildren();
+      if (!s.results) return;
+      if (!s.results.files.length) {
+        if (!s.loading) list.innerHTML = `<div class="hint pad-sm">没有匹配</div>`;
+        return;
+      }
+      for (const file of s.results.files) {
+        const wrap = document.createElement("div");
+        wrap.className = "search-file";
+        const head = document.createElement("button");
+        head.type = "button";
+        head.className = "search-file-head";
+        head.title = file.path;
+        const collapsed = s.collapsed.has(file.path);
+        head.innerHTML = `<span class="path">${collapsed ? "▸ " : "▾ "}${esc(file.path)}</span><span class="count">${file.matches.length}</span>`;
+        head.onclick = () => {
+          if (collapsed) s.collapsed.delete(file.path);
+          else s.collapsed.add(file.path);
+          renderSearch();
+        };
+        wrap.appendChild(head);
+        if (!collapsed) {
+          for (const match of file.matches) {
+            const row = document.createElement("button");
+            row.type = "button";
+            row.className = "search-match";
+            row.title = `${file.path}:${match.line}:${match.column}`;
+            row.innerHTML = `<span class="ln">${match.line}</span><span class="txt">${searchHitHtml(match)}</span>`;
+            row.onclick = () => { openFileAt(file.path, match.line, match.column); };
+            wrap.appendChild(row);
+          }
+        }
+        list.appendChild(wrap);
+      }
+    }
+
+    async function openFileAt(path, line, column) {
+      await openFile(path);
+      const tab = state.tabs.find((t) => t.path === path);
+      if (tab && tab.editor && tab.editor.gotoLine) tab.editor.gotoLine(line, column);
+    }
+
+    function scorePath(path, query) {
+      const low = path.toLowerCase();
+      if (!query) return 0;
+      const base = low.split("/").pop() || low;
+      if (base === query) return 1000;
+      if (base.startsWith(query)) return 900 - base.length;
+      const idx = low.indexOf(query);
+      if (idx >= 0) return 800 - idx;
+      let i = 0;
+      for (const ch of low) {
+        if (ch === query[i]) i += 1;
+        if (i === query.length) return 500 - low.length;
+      }
+      return -1;
+    }
+
+    function quickOpenItems() {
+      const query = $("quick-open-input").value.trim().toLowerCase();
+      const items = [];
+      for (const file of state.files) {
+        const score = scorePath(file.path, query);
+        if (score >= 0) items.push({ path: file.path, score });
+      }
+      items.sort((a, b) => b.score - a.score || a.path.length - b.path.length || a.path.localeCompare(b.path));
+      return items.slice(0, 20);
+    }
+
+    function renderQuickOpen() {
+      const list = $("quick-open-list");
+      const items = quickOpenItems();
+      list.replaceChildren();
+      if (!items.length) {
+        list.innerHTML = `<div class="hint pad-sm">没有匹配文件</div>`;
+        return;
+      }
+      if (state.quickIndex >= items.length) state.quickIndex = 0;
+      items.forEach((item, index) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "quick-open-item" + (index === state.quickIndex ? " on" : "");
+        btn.innerHTML = `<span class="path">${esc(item.path)}</span>`;
+        btn.onmouseenter = () => {
+          state.quickIndex = index;
+          list.querySelectorAll(".quick-open-item").forEach((el, i) => el.classList.toggle("on", i === index));
+        };
+        btn.onclick = () => {
+          closeQuickOpen();
+          openFile(item.path);
+        };
+        list.appendChild(btn);
+      });
+    }
+
+    function openQuickOpen() {
+      state.quickOpen = true;
+      state.quickIndex = 0;
+      $("quick-open").classList.remove("hidden");
+      $("quick-open-input").value = "";
+      renderQuickOpen();
+      setTimeout(() => $("quick-open-input").focus(), 0);
+    }
+
+    function closeQuickOpen() {
+      state.quickOpen = false;
+      $("quick-open").classList.add("hidden");
+      $("quick-open-input").value = "";
+    }
+
+    function openQuickOpenResult() {
+      const items = quickOpenItems();
+      const item = items[state.quickIndex];
+      if (!item) return;
+      closeQuickOpen();
+      openFile(item.path);
+    }
+
     function renderTabs() {
       tabsEl.replaceChildren();
       for (const tab of state.tabs) {
@@ -428,7 +771,7 @@
         el.setAttribute("aria-label", tab.path);
         el.setAttribute("aria-selected", tab.path === state.active ? "true" : "false");
         el.tabIndex = 0;
-        const name = tab.path.split(/[\\/]/).pop() || tab.path;
+        const name = tab.displayName || tab.path.split(/[\\/]/).pop() || tab.path;
         el.innerHTML = `<span class="tab-name">${esc(name)}</span><span class="tab-dot">●</span><span class="tab-x" title="关闭">×</span>`;
         el.querySelector(".tab-dot").style.display = tab.dirty ? "inline" : "none";
         el.addEventListener("click", (e) => {
@@ -486,12 +829,16 @@
         state.selAnchor = null;
       }
       for (const tab of state.tabs) tab.panel.classList.toggle("active", tab.path === path);
+      for (const tab of state.tabs) {
+        if (tab.editor && tab.editor.setActive) tab.editor.setActive(tab.path === path);
+      }
       renderTabs();
       const tab = state.tabs.find((t) => t.path === path);
       if (tab && tab.editor) tab.editor.setDiffView(state.diffView);
-      if (path && state.layout === "tree") revealPath(path);
+      if (path && tab && !tab.newFile && state.layout === "tree") revealPath(path);
       syncActiveRow();
       syncDiffControls();
+      scheduleSession();
     }
 
     function fileKindBadge(f) {
@@ -530,7 +877,7 @@
     function syncDiffControls() {
       const tab = state.tabs.find((t) => t.path === state.active);
       const clean = !!(tab && isCleanPath(tab.path));
-      const diffable = !!tab && !clean && tab.kind !== "large_text"
+      const diffable = !!tab && !clean && tab.kind !== "new" && tab.kind !== "large_text"
         && tab.kind !== "pdf" && tab.kind !== "lfs";
       $("diff-label").classList.toggle("hidden", !diffable);
       $("diff-switch").classList.toggle("hidden", !diffable);
@@ -538,10 +885,17 @@
       $("auto-reveal-label").classList.toggle("hidden", !auto);
     }
 
-    function mountTextEditor(host, path, tab) {
+    function mountTextEditor(host, path, tab, opts) {
+      const o = opts || {};
       return window.GitEditor.mountEditor(host, {
         repo, path,
+        newFile: !!o.newFile,
+        text: o.text || "",
         autoReveal: () => state.autoReveal,
+        onDraft: (text) => {
+          tab.draftText = text;
+          scheduleSession();
+        },
         onDirty: (dirty) => {
           tab.dirty = dirty;
           renderTabs();
@@ -553,8 +907,16 @@
             window.GitWeb.refreshRepo().catch(() => {});
           }
         },
+        onSaveAs: (text) => saveAsNewTab(tab, text),
+        onShortcut: (name) => handleEditorShortcut(name),
         onError: (message) => window.GitWeb.toast(message, "err"),
       });
+    }
+
+    function handleEditorShortcut(name) {
+      if (name === "quickOpen") openQuickOpen();
+      else if (name === "search") setPaneMode("search");
+      else if (name === "gotoLine") gotoLinePrompt();
     }
 
     function imageGroup(d, path, mode) {
@@ -670,11 +1032,13 @@
           if (preview) preview.setDiffView(v);
         },
         setAutoReveal(on, revealNow) { editor.setAutoReveal(on, revealNow); },
+        setActive(active) { if (editor.setActive) editor.setActive(active); },
         refresh() {
           editor.refresh();
           if (preview) preview.refresh();
         },
         save: () => editor.save(),
+        gotoLine: (line, column) => { if (editor.gotoLine) editor.gotoLine(line, column); },
         destroy() {
           svgTabs.delete(handle);
           editor.destroy();
@@ -684,14 +1048,21 @@
       };
     }
 
-    function createTab(path, index) {
+    function createTab(path, index, opts) {
+      const o = opts || {};
       const panel = document.createElement("div");
       panel.className = "tab-panel";
       host.appendChild(panel);
-      const kind = kindFor(path);
-      const tab = { path, panel, dirty: false, editor: null, kind };
+      const isNew = !!o.newFile;
+      const kind = isNew ? "new" : kindFor(path);
+      const tab = {
+        path, panel, dirty: false, editor: null, kind,
+        newFile: isNew, displayName: o.displayName || "", draftText: o.text || "",
+      };
       state.tabs.splice(index == null ? state.tabs.length : index, 0, tab);
-      if (largeTextFor(path)) {
+      if (isNew) {
+        tab.editor = mountTextEditor(panel, path, tab, { newFile: true, text: o.text || "" });
+      } else if (largeTextFor(path)) {
         tab.kind = "large_text";
         tab.editor = mountLargeTextTab(panel, path);
       } else if (kind === "image" || kind === "pdf" || kind === "lfs") {
@@ -702,7 +1073,63 @@
         tab.editor = mountTextEditor(panel, path, tab);
       }
       activate(path);
+      scheduleSession();
       return tab;
+    }
+
+    function newUntitledTab() {
+      const n = ++state.newSeq;
+      createTab(`__new__${n}`, null, { newFile: true, displayName: `未命名 ${n}` });
+    }
+
+    async function saveAsNewTab(tab, text) {
+      if (!tab || !tab.newFile) return;
+      const raw = await window.GitWeb.prompt(
+        "保存新文件", "文件路径（相对仓库根）：", "",
+      );
+      if (!raw) return;
+      const rel = normalizeRel(raw);
+      if (!rel) return;
+      if (state.files.some((f) => f.path === rel)) {
+        window.GitWeb.toast("文件已存在：" + rel, "err");
+        return;
+      }
+      try {
+        await post("/api/file-create", { repo, path: rel, text });
+        let sha = null;
+        try {
+          const info = await get("/api/file", { repo, path: rel });
+          sha = info.sha;
+        } catch (e) { /* file exists; stat will catch up */ }
+        tab.path = rel;
+        tab.newFile = false;
+        tab.draftText = "";
+        tab.kind = kindFor(rel);
+        tab.displayName = "";
+        tab.dirty = false;
+        state.active = rel;
+        state.selected.clear();
+        state.selected.add(rel);
+        if (tab.editor && tab.editor.adoptPath) tab.editor.adoptPath(rel, text, sha);
+        await refreshTree();
+        revealPath(rel);
+        renderTabs();
+        syncDiffControls();
+        scheduleSession();
+        window.GitWeb.toast("已保存 " + rel);
+      } catch (err) {
+        window.GitWeb.toast("保存失败：" + err.message, "err");
+      }
+    }
+
+    async function gotoLinePrompt() {
+      const tab = state.tabs.find((t) => t.path === state.active);
+      if (!tab || !tab.editor || !tab.editor.gotoLine) return;
+      const raw = await window.GitWeb.prompt("转到行", "行号：", "");
+      if (!raw) return;
+      const line = parseInt(raw, 10);
+      if (!Number.isFinite(line) || line < 1) return;
+      tab.editor.gotoLine(line, 1);
     }
 
     async function openFile(path, forceNewTab) {
@@ -727,14 +1154,18 @@
       const i = state.tabs.findIndex((t) => t.path === path);
       if (i < 0) return;
       const tab = state.tabs[i];
-      if (tab.dirty && !(await window.GitWeb.confirm("关闭标签", `关闭 ${path}？未保存的修改会丢失。`, { okLabel: "关闭", danger: true }))) return;
+      const label = tab.displayName || path;
+      if (tab.dirty && !(await window.GitWeb.confirm("关闭标签", `关闭 ${label}？未保存的修改会丢失。`, { okLabel: "关闭", danger: true }))) return;
       if (tab.editor) tab.editor.destroy();
       tab.panel.remove();
       state.tabs.splice(i, 1);
       if (state.active === path) {
         state.active = state.tabs.length ? state.tabs[Math.max(0, i - 1)].path : null;
-        if (state.active) { activate(state.active); revealPath(state.active); }
-        else {
+        if (state.active) {
+          activate(state.active);
+          const next = state.tabs.find((t) => t.path === state.active);
+          if (next && !next.newFile) revealPath(state.active);
+        } else {
           host.innerHTML = `<div class="hint pad">选择左侧文件开始编辑</div>`;
           state.selected.clear();
           state.selAnchor = null;
@@ -744,6 +1175,7 @@
           window.GitWeb.setDirty(false);
         }
       } else renderTabs();
+      scheduleSession();
     }
 
     async function closeOthers(path) {
@@ -960,19 +1392,86 @@
       input.ondblclick = (e) => e.stopPropagation();
     }
 
-    function stageMany(paths, mode) {
+    async function confirmConflictMarkers(paths) {
+      const hits = [];
+      for (const path of paths) {
+        try {
+          const r = await get("/api/file", { repo, path });
+          if (typeof r.text === "string" &&
+              /^(?:<{7}(?: |$)|={7}$|\|{7}(?: |$)|>{7}(?: |$))/m.test(r.text)) hits.push(path);
+        } catch (e) { /* unreadable file is left to the stage call */ }
+      }
+      if (!hits.length) return true;
+      const label = hits.length === 1 ? hits[0] : `${hits.length} 个文件`;
+      return !!(await window.GitWeb.confirm(
+        "还有冲突标记",
+        `${label} 里还留着 <<<<<<< / ======= / >>>>>>> 冲突标记。暂存后这些标记会一起提交，确定继续？`,
+        { okLabel: "仍然暂存", danger: true },
+      ));
+    }
+
+    async function stageMany(paths, mode) {
       if (!paths.length) return;
+      if (mode === "stage") {
+        const conflicts = paths.filter((p) => {
+          const f = state.files.find((x) => x.path === p);
+          return f && f.status === "C";
+        });
+        const unresolved = conflicts.filter((p) => {
+          const f = state.files.find((x) => x.path === p);
+          return f && !f.resolved;
+        });
+        if (unresolved.length) {
+          window.GitWeb.toast(`有 ${unresolved.length} 个冲突未标记解决，请先标记再暂存`, "err");
+          return;
+        }
+        const pending = conflicts.filter((p) => {
+          const f = state.files.find((x) => x.path === p);
+          return f && f.resolved;
+        });
+        if (pending.length && !(await confirmConflictMarkers(pending))) return;
+      }
       post("/api/stage", {
         repo, paths, mode,
         merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
       }).then(afterFileOp).catch((err) => window.GitWeb.toast(err.message, "err"));
     }
 
+    async function markResolvedMany(paths) {
+      if (!paths.length) return;
+      try {
+        await post("/api/resolve-conflict", { repo, paths, resolved: true });
+        await afterFileOp();
+        window.GitWeb.toast("已标记冲突已解决");
+      } catch (err) {
+        window.GitWeb.toast("标记冲突失败：" + err.message, "err");
+      }
+    }
+
+    async function unmarkResolvedMany(paths) {
+      if (!paths.length) return;
+      try {
+        await post("/api/resolve-conflict", { repo, paths, resolved: false });
+        await afterFileOp();
+        window.GitWeb.toast("已取消“冲突已解决”标记");
+      } catch (err) {
+        window.GitWeb.toast("取消标记失败：" + err.message, "err");
+      }
+    }
+
     async function deleteMany(paths) {
       if (!paths.length) return;
-      if (!(await window.GitWeb.confirm("删除文件", `删除选中的 ${paths.length} 个文件？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
+      const targets = paths.filter((path) => {
+        const f = state.files.find((x) => x.path === path);
+        return !f || f.exists !== false;
+      });
+      if (!targets.length) {
+        window.GitWeb.toast("选中的文件在本地都已不存在");
+        return;
+      }
+      if (!(await window.GitWeb.confirm("删除文件", `删除选中的 ${targets.length} 个文件？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
       let ok = 0;
-      for (const path of paths) {
+      for (const path of targets) {
         try {
           await post("/api/file-delete", { repo, path, confirm: true });
           ok++;
@@ -983,7 +1482,34 @@
       }
       await refreshTree();
       window.GitWeb.refreshRepo().catch(() => {});
-      window.GitWeb.toast(ok ? `已删除 ${ok} 个文件` : "没有删除文件");
+      const skipped = paths.length - targets.length;
+      window.GitWeb.toast(
+        ok ? `已删除 ${ok} 个文件${skipped ? `，跳过 ${skipped} 个本地已不存在的` : ""}` : "没有删除文件",
+      );
+    }
+
+    async function deleteDir(dirPath) {
+      if (!dirPath) return;
+      const prefix = dirPath + "/";
+      const affected = state.tabs.filter((t) => t.path === dirPath || t.path.startsWith(prefix));
+      const dirty = affected.some((t) => t.dirty);
+      const extra = dirty ? "\n\n文件夹里有未保存的修改，删除后会丢失。" : "";
+      if (!(await window.GitWeb.confirm(
+        "删除文件夹",
+        `删除文件夹 ${dirPath} 及其中的所有内容？此操作不可撤销。${extra}`,
+        { okLabel: "删除", danger: true },
+      ))) return;
+      try {
+        await post("/api/dir-delete", { repo, path: dirPath, confirm: true });
+      } catch (e) {
+        window.GitWeb.toast(`删除文件夹 ${dirPath} 失败：${e.message}`, "err");
+        return;
+      }
+      for (const tab of affected) tab.dirty = false;
+      for (const tab of affected) await closeTab(tab.path);
+      await refreshTree();
+      window.GitWeb.refreshRepo().catch(() => {});
+      window.GitWeb.toast(`已删除文件夹 ${dirPath}`);
     }
 
     function dirOf(path) {
@@ -1040,18 +1566,108 @@
       }
     }
 
+    function pathExists(path) {
+      return state.files.some((f) => f.path === path) || (state.dirs || []).includes(path);
+    }
+
+    function uniqueCopyPath(src, dir) {
+      const base = src.split("/").pop() || src;
+      const dot = base.lastIndexOf(".");
+      const stem = dot > 0 ? base.slice(0, dot) : base;
+      const ext = dot > 0 ? base.slice(dot) : "";
+      for (let n = 1; ; n += 1) {
+        const name = `${stem}-copy${n > 1 ? n : ""}${ext}`;
+        const candidate = dir ? `${dir}/${name}` : name;
+        if (!pathExists(candidate)) return candidate;
+      }
+    }
+
+    function copyPaths(paths) {
+      const list = (paths || []).filter(Boolean);
+      if (!list.length) return;
+      state.copyPaths = list;
+      window.GitWeb.toast(`已复制 ${list.length} 项，右键目标文件夹粘贴`);
+    }
+
+    async function copyOne(src, dir) {
+      const dest = uniqueCopyPath(src, dir);
+      await post("/api/file-copy", { repo, src, dest });
+      return dest;
+    }
+
+    async function copyInto(dir) {
+      const list = state.copyPaths.slice();
+      if (!list.length) return;
+      const errors = [];
+      for (const src of list) {
+        try { await copyOne(src, dir); }
+        catch (e) { errors.push(`${src}：${e.message}`); }
+      }
+      await afterFileOp();
+      if (errors.length) window.GitWeb.toast("复制没有全部完成：" + errors.join("；"), "err");
+      else window.GitWeb.toast(`已复制 ${list.length} 项`);
+    }
+
+    async function duplicatePath(src) {
+      try {
+        const dest = await copyOne(src, dirOf(src));
+        await afterFileOp();
+        window.GitWeb.toast("已创建副本 " + dest);
+      } catch (e) {
+        window.GitWeb.toast("创建副本失败：" + e.message, "err");
+      }
+    }
+
     function fileMenu(e, f) {
       const paths = state.selected.size ? [...state.selected] : [f.path];
       if (paths.length > 1) {
-        menuAt(e, [
-          { label: `暂存选中的 ${paths.length} 个文件`, run: () => stageMany(paths, "stage") },
-          { label: `取消暂存选中的 ${paths.length} 个文件`, run: () => stageMany(paths, "unstage") },
+        const rows = paths.map((p) => state.files.find((x) => x.path === p) || { path: p });
+        const conflicts = rows.filter((r) => r.status === "C");
+        const unresolved = conflicts.filter((r) => !r.resolved).map((r) => r.path);
+        const resolved = conflicts.filter((r) => r.resolved).map((r) => r.path);
+        const normals = rows.filter((r) => r.status !== "C").map((r) => r.path);
+        const stageable = normals.concat(resolved);
+        const items = [];
+        if (unresolved.length) {
+          items.push({
+            label: `标记选中的 ${unresolved.length} 个冲突为已解决`,
+            run: () => markResolvedMany(unresolved),
+          });
+        }
+        if (stageable.length) {
+          items.push({
+            label: `暂存选中的 ${stageable.length} 个文件`,
+            run: () => stageMany(stageable, "stage"),
+          });
+        }
+        if (resolved.length) {
+          items.push({
+            label: `取消选中的 ${resolved.length} 个“已解决”标记`,
+            run: () => unmarkResolvedMany(resolved),
+          });
+        }
+        if (normals.length) items.push({ label: `取消暂存选中的 ${normals.length} 个文件`, run: () => stageMany(normals, "unstage") });
+        items.push(
           null,
+          { label: `复制选中的 ${paths.length} 项`, run: () => copyPaths(paths) },
           { label: `删除选中的 ${paths.length} 个文件…`, danger: true, run: () => deleteMany(paths) },
           { label: `复制 ${paths.length} 个路径`, run: () => window.GitCtx && GitCtx.copy(paths.join("\n")) },
-        ]);
+        );
+        menuAt(e, items);
         return;
       }
+      const isConflict = f.status === "C";
+      const discardConflict = async () => {
+        if (!(await window.GitWeb.confirm(
+          "还原冲突",
+          `丢弃 ${f.path} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`,
+          { okLabel: "还原冲突", danger: true },
+        ))) return;
+        post("/api/discard", {
+          repo, paths: [f.path], confirm: true,
+          merge_moves: 0,
+        }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+      };
       const discardMove = async () => {
         if (!f.old_path) return;
         if (!(await window.GitWeb.confirm(
@@ -1064,29 +1680,61 @@
           merge_moves: 1,
         }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
       };
-      menuAt(e, [
+      const onDisk = f.exists !== false;
+      const items = [
         { label: "打开", run: () => openFile(f.path) },
         { label: "查看历史", run: () => window.GitWeb.navigate({ view: "git", tab: "history", path: f.path }) },
         { label: "打开所在文件夹", run: () => openFolder(f.path) },
         { label: "在同级新建文件…", run: () => newFileIn(dirOf(f.path)) },
         { label: "在同级新建文件夹…", run: () => newDirIn(dirOf(f.path)) },
         null,
-        { label: "暂存整个文件", run: () => stageMany([f.path], "stage") },
-        { label: "取消暂存", run: () => stageMany([f.path], "unstage") },
-        null,
-        { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
-        { label: "重命名…", run: async () => {
-          const n = await window.GitWeb.prompt("重命名", "新路径（相对仓库根）：", f.path);
-          if (!n || n === f.path) return;
-          post("/api/file-rename", { repo, old: f.path, new: n }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
-        } },
-        f.old_path
-          ? { label: "丢弃这次移动…", danger: true, run: discardMove }
-          : { label: "删除…", danger: true, run: async () => {
-            if (!(await window.GitWeb.confirm("删除文件", `删除 ${f.path}？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
-            post("/api/file-delete", { repo, path: f.path, confirm: true }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+      ];
+      if (onDisk) {
+        items.push(
+          { label: "复制", run: () => copyPaths([f.path]) },
+          { label: "创建副本", run: () => duplicatePath(f.path) },
+          ...(state.copyPaths.length ? [{ label: "粘贴到所在文件夹", run: () => copyInto(dirOf(f.path)) }] : []),
+          null,
+        );
+      }
+      if (isConflict) {
+        if (f.resolved) {
+          items.push(
+            { label: "暂存已解决的冲突", run: () => stageMany([f.path], "stage") },
+            { label: "取消“已解决”标记", run: () => unmarkResolvedMany([f.path]) },
+          );
+        } else {
+          items.push({ label: "标记冲突已解决", run: () => markResolvedMany([f.path]) });
+        }
+        items.push(
+          { label: "还原冲突标记…", danger: true, run: discardConflict },
+          null,
+          { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
+        );
+      } else {
+        items.push(
+          { label: "暂存整个文件", run: () => stageMany([f.path], "stage") },
+          { label: "取消暂存", run: () => stageMany([f.path], "unstage") },
+          null,
+          { label: "复制路径", run: () => window.GitCtx && GitCtx.copy(f.path) },
+        );
+      }
+      if (onDisk) {
+        items.push(
+          { label: "重命名…", run: async () => {
+            const n = await window.GitWeb.prompt("重命名", "新路径（相对仓库根）：", f.path);
+            if (!n || n === f.path) return;
+            post("/api/file-rename", { repo, old: f.path, new: n }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
           } },
-      ]);
+          f.old_path
+            ? { label: "丢弃这次移动…", danger: true, run: discardMove }
+            : { label: "删除…", danger: true, run: async () => {
+              if (!(await window.GitWeb.confirm("删除文件", `删除 ${f.path}？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
+              post("/api/file-delete", { repo, path: f.path, confirm: true }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+            } },
+        );
+      }
+      menuAt(e, items);
     }
 
     async function afterFileOp() {
@@ -1102,6 +1750,105 @@
     };
     $("btn-refresh-tree").onclick = () => afterFileOp();
     $("btn-new-file").onclick = () => newFileIn("");
+    $("btn-new-tab").onclick = () => newUntitledTab();
+    $("btn-search").onclick = () => setPaneMode("search");
+    $("search-back").onclick = () => setPaneMode("files");
+    $("search-clear").onclick = () => {
+      state.search.q = "";
+      state.search.results = null;
+      state.search.error = "";
+      state.search.token += 1;
+      $("search-input").value = "";
+      renderSearch();
+      $("search-input").focus();
+    };
+    $("search-input").addEventListener("input", (e) => {
+      state.search.q = e.target.value.trim();
+      scheduleSearch(300);
+    });
+    $("search-input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        clearTimeout(searchTimer);
+        runSearch();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        setPaneMode("files");
+      }
+    });
+    root.querySelectorAll(".search-opt").forEach((button) => {
+      button.onclick = () => {
+        const key = button.getAttribute("data-opt");
+        state.search[key] = !state.search[key];
+        syncSearchOptions();
+        if (state.search.q) scheduleSearch(0);
+      };
+    });
+    $("search-untracked").onchange = (e) => {
+      state.search.untracked = !!e.target.checked;
+      if (state.search.q) scheduleSearch(0);
+    };
+    $("search-include").addEventListener("input", (e) => {
+      state.search.include = e.target.value.trim();
+      if (state.search.q) scheduleSearch(500);
+    });
+    $("search-exclude").addEventListener("input", (e) => {
+      state.search.exclude = e.target.value.trim();
+      if (state.search.q) scheduleSearch(500);
+    });
+    for (const id of ["search-include", "search-exclude"]) {
+      $(id).addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          clearTimeout(searchTimer);
+          runSearch();
+        }
+      });
+    }
+    $("quick-open-input").addEventListener("input", () => {
+      state.quickIndex = 0;
+      renderQuickOpen();
+    });
+    $("quick-open-input").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); closeQuickOpen(); return; }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const items = quickOpenItems();
+        if (!items.length) return;
+        state.quickIndex = (state.quickIndex + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        renderQuickOpen();
+        return;
+      }
+      if (e.key === "Enter") { e.preventDefault(); openQuickOpenResult(); }
+    });
+    $("quick-open").addEventListener("mousedown", (e) => {
+      if (e.target === $("quick-open")) closeQuickOpen();
+    });
+    const onWorktreeKeydown = (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (document.querySelector("#modal-mask.show")) return;
+      const key = e.key.toLowerCase();
+      if (key === "p" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        openQuickOpen();
+      } else if (key === "f" && e.shiftKey) {
+        e.preventDefault();
+        setPaneMode("search");
+      } else if (key === "g" && !e.shiftKey) {
+        e.preventDefault();
+        gotoLinePrompt();
+      }
+    };
+    document.addEventListener("keydown", onWorktreeKeydown, true);
+    const onBeforeUnload = (e) => {
+      persistSession();
+      const dirty = state.tabs.some((t) => t.dirty && (!t.newFile || state.sessionDraftsDropped));
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
     $("btn-save").onclick = () => {
       const tab = state.tabs.find((t) => t.path === state.active);
       if (tab && tab.editor) tab.editor.save();
@@ -1129,6 +1876,7 @@
       menuAt(e, [
         { label: "新建文件…", run: () => newFileIn(dir) },
         { label: "新建文件夹…", run: () => newDirIn(dir) },
+        ...(state.copyPaths.length ? [{ label: "粘贴到此处", run: () => copyInto(dir) }] : []),
         null,
         { label: "刷新", run: () => afterFileOp() },
       ]);
@@ -1208,18 +1956,33 @@
       for (const tab of state.tabs) if (tab.editor) tab.editor.refresh();
     };
     root.__open = (path) => { if (path) openFile(path); };
+    root.__openMany = async (paths) => {
+      let first = true;
+      for (const path of paths || []) {
+        if (!path) continue;
+        await openFile(path, first ? false : true);
+        first = false;
+      }
+    };
 
     root.__destroy = () => {
       if (toolbarObserver) toolbarObserver.disconnect();
       else window.removeEventListener("resize", updateToolbarCompact);
       window.removeEventListener("storage", onStorageLayout);
       window.removeEventListener("storage", onStorageSvgView);
+      document.removeEventListener("keydown", onWorktreeKeydown, true);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      clearTimeout(searchTimer);
+      clearTimeout(sessionTimer);
+      persistSession();
       for (const tab of state.tabs) if (tab.editor) tab.editor.destroy();
       state.tabs = [];
     };
 
-    refreshTree().then(() => {
-      if (initialPath) openFile(initialPath);
+    syncSearchOptions();
+    refreshTree().then(async () => {
+      await restoreSession();
+      if (initialPath) await openFile(initialPath);
     }).catch((e) => {
       root.innerHTML = `<div class="fatal"><b>加载文件树失败</b><p>${esc(e.message)}</p></div>`;
     });

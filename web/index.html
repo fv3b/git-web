@@ -11,7 +11,9 @@
 </head>
 <body>
 <header class="app-head hidden" id="app-head">
-  <button class="brand" id="btn-home" title="回到首页">Git 工作台</button>
+  <button class="view-switch" id="btn-view-switch" type="button" title="切换页面">
+    <span id="view-switch-label">文件管理</span><span class="view-switch-icon" aria-hidden="true">⇄</span>
+  </button>
   <div class="repo-block">
     <div class="repo-line">
       <b id="repo-name">—</b>
@@ -21,10 +23,7 @@
     </div>
   </div>
   <span class="sp"></span>
-  <span class="view-switch">
-    <button data-view="worktree" class="on">文件管理</button>
-    <button data-view="git">Git 管理</button>
-  </span>
+  <button class="brand" id="btn-home" title="回到首页">Git 工作台</button>
   <button class="theme-btn link-btn" id="btn-link" type="button" title="复制本页应用链接（可在浏览器/文档中一键打开）" aria-label="复制本页应用链接">链</button>
   <button class="theme-btn settings-btn" id="btn-settings" type="button" title="显示设置" aria-label="显示设置">⋯</button>
   <button class="theme-btn" data-theme-toggle type="button" title="切换到夜间模式" aria-label="切换夜间模式" aria-pressed="false">夜</button>
@@ -35,12 +34,14 @@
   <div class="modal" id="modal-box"></div>
 </div>
 <script src="/web/api.js"></script>
+<script src="/web/hint.js"></script>
 <script src="/web/ctx.js"></script>
 <script src="/web/split.js"></script>
 <script src="/web/badges.js"></script>
 <script src="/web/image-diff.js"></script>
 <script src="/web/large-text.js"></script>
 <script src="/web/hunks.js"></script>
+<script src="/web/file-hunks.js"></script>
 <script src="/web/editor.js"></script>
 <script src="/web/graph.js"></script>
 <script src="/web/worktree.js"></script>

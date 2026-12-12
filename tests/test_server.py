@@ -138,6 +138,38 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
 
+    def test_file_delete_stays_unstaged_and_snapshot_editable(self):
+        status, data = self.srv.request(
+            "/api/file-delete", method="POST",
+            body={"repo": str(self.repo), "path": "a.txt", "confirm": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["path"], "a.txt")
+        status, data = self.srv.request(f"/api/status?repo={self.q(self.repo)}")
+        self.assertEqual(status, 200)
+        self.assertNotIn("a.txt", [x["path"] for x in data["staged"]])
+        self.assertIn("a.txt", [x["path"] for x in data["unstaged"]])
+        status, data = self.srv.request(
+            f"/api/file?repo={self.q(self.repo)}&path=a.txt",
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["deleted"])
+        self.assertEqual(data["source"], "index")
+        self.assertEqual(data["text"], "one\ntwo\nthree\n")
+        status, data = self.srv.request(
+            "/api/save", method="POST",
+            body={"repo": str(self.repo), "path": "a.txt", "text": "one\nTWO\nthree\n"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(data["restored"])
+        status, data = self.srv.request(f"/api/status?repo={self.q(self.repo)}")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["staged"], [])
+        self.assertEqual(
+            [(x["path"], x["status"]) for x in data["unstaged"]],
+            [("a.txt", "M")],
+        )
+
     def test_dir_create_and_tree_dirs(self):
         status, data = self.srv.request(
             "/api/dir-create", method="POST",
@@ -154,6 +186,35 @@ class ServerTests(unittest.TestCase):
             body={"repo": str(self.repo), "path": "work/new"},
         )
         self.assertNotEqual(status, 200)
+
+    def test_dir_delete_recursive(self):
+        pkg = self.repo / "pkg"
+        (pkg / "sub").mkdir(parents=True)
+        (pkg / "a.txt").write_text("a\n", encoding="utf-8")
+        (pkg / "sub" / "b.txt").write_text("b\n", encoding="utf-8")
+        git(self.repo, "add", "pkg")
+        git(self.repo, "commit", "-q", "-m", "pkg")
+        (pkg / "untracked.txt").write_text("u\n", encoding="utf-8")
+        status, _ = self.srv.request(
+            "/api/dir-delete", method="POST",
+            body={"repo": str(self.repo), "path": "pkg"},
+        )
+        self.assertEqual(status, 400)
+        status, data = self.srv.request(
+            "/api/dir-delete", method="POST",
+            body={"repo": str(self.repo), "path": "pkg", "confirm": True},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(data["path"], "pkg")
+        self.assertEqual(data["tracked"], 2)
+        self.assertFalse(pkg.exists())
+        status, data = self.srv.request(f"/api/status?repo={self.q(self.repo)}")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["staged"], [])
+        self.assertEqual(
+            {x["path"] for x in data["unstaged"]},
+            {"pkg/a.txt", "pkg/sub/b.txt"},
+        )
 
     def test_move_merge_flag(self):
         status, _ = self.srv.request(

@@ -18,6 +18,7 @@
       .git-ctx button:hover { background: var(--hover, #e8f1fb); color: var(--accent, #2f6fb3); }
       .git-ctx button:disabled { opacity: .45; cursor: default; background: transparent; color: var(--muted, #666); }
       .git-ctx button.danger { color: var(--bad, #dc2626); }
+      .git-ctx .git-ctx-hint-mark { float: right; margin-left: 16px; color: var(--faint, #999); font-size: 11px; line-height: 1.7; }
       .git-ctx .git-ctx-sep { height: 1px; background: var(--line, #e5e7eb); margin: 3px 1px; }
       html[data-theme="dark"] .git-ctx { box-shadow: 0 6px 22px rgba(0,0,0,.55); }
     `;
@@ -26,6 +27,7 @@
   }
 
   function close() {
+    if (window.GitHint) window.GitHint.hide();
     if (active) { active.remove(); active = null; }
     document.querySelectorAll(".ctx-menu").forEach((el) => el.remove());
     document.removeEventListener("mousedown", onOutside, true);
@@ -57,6 +59,14 @@
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = item.label;
+      if (item.hint) {
+        const mark = document.createElement("span");
+        mark.className = "git-ctx-hint-mark";
+        mark.textContent = "?";
+        mark.setAttribute("aria-hidden", "true");
+        b.appendChild(mark);
+        if (window.GitHint) window.GitHint.attach(b, item.hint);
+      }
       if (item.danger) b.className = "danger";
       if (item.disabled) b.disabled = true;
       b.onclick = () => {

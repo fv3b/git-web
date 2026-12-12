@@ -12,11 +12,12 @@ GIT_ENV = {
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, detail: str = ""):
         super().__init__(message)
         self.status = status
         self.code = code
         self.message = message
+        self.detail = detail
 
 
 def run_git_text(
@@ -26,11 +27,28 @@ def run_git_text(
     input_text: str | None = None,
     timeout: int = 30,
 ) -> str:
+    code, out = run_git_text_status(
+        repo, args, input_text=input_text, timeout=timeout, ok_codes=(0,),
+    )
+    return out
+
+
+def run_git_text_status(
+    repo: Path,
+    args: list[str],
+    *,
+    input_text: str | None = None,
+    timeout: int = 30,
+    ok_codes: tuple[int, ...] = (0,),
+) -> tuple[int, str]:
+    """Run git and return (exit code, stdout), accepting the given exit codes.
+
+    `git grep` uses exit 1 for "no matches", so callers that need that outcome
+    must opt into it instead of treating it as an error.
+    """
     env = os.environ.copy()
     env.update(GIT_ENV)
     try:
-        # Read/write raw bytes: Windows text mode would translate CRLF and
-        # destroy CRCRLF content before we can normalize it.
         proc = subprocess.run(
             ["git", "-C", str(repo), *args],
             input=input_text.encode("utf-8") if input_text is not None else None,
@@ -42,10 +60,10 @@ def run_git_text(
         )
     except subprocess.TimeoutExpired as exc:
         raise ApiError(504, "git_timeout", f"git 超时（{timeout}s）：{' '.join(args)}") from exc
-    if proc.returncode != 0:
+    if proc.returncode not in ok_codes:
         detail = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace").strip()
         raise ApiError(400, "git_failed", detail or "git 命令失败")
-    return proc.stdout.decode("utf-8", errors="replace")
+    return proc.returncode, proc.stdout.decode("utf-8", errors="replace")
 
 
 def run_git_bytes(
@@ -101,6 +119,13 @@ def resolve_repo(raw: str | None) -> Path:
 
 
 def resolve_file(repo: Path, rel: str | None, *, must_exist: bool = True) -> Path:
+    target = resolve_path(repo, rel, must_exist=must_exist)
+    if must_exist and target.exists() and not target.is_file():
+        raise ApiError(400, "not_a_file", f"不是文件：{rel}")
+    return target
+
+
+def resolve_path(repo: Path, rel: str | None, *, must_exist: bool = True) -> Path:
     if not rel or not str(rel).strip():
         raise ApiError(400, "path_required", "缺少文件路径")
     raw = str(rel).replace("\\", "/").strip()
@@ -118,9 +143,6 @@ def resolve_file(repo: Path, rel: str | None, *, must_exist: bool = True) -> Pat
         resolved_base.relative_to(repo.resolve())
     except (OSError, ValueError) as exc:
         raise ApiError(400, "path_escape", "文件路径越界") from exc
-    if must_exist:
-        if not target.exists():
-            raise ApiError(404, "file_not_found", f"文件不存在：{raw}")
-        if not target.is_file():
-            raise ApiError(400, "not_a_file", f"不是文件：{raw}")
+    if must_exist and not target.exists():
+        raise ApiError(404, "file_not_found", f"文件不存在：{raw}")
     return target

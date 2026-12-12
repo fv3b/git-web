@@ -154,6 +154,20 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
             (query.get("q") or [None])[0],
             _int_query(query, "max_results", 200),
         )}
+    if path == "/api/search" and method == "GET":
+        repo = _repo_from(data, query)
+        untracked = (query.get("untracked") or ["1"])[0].lower() not in ("0", "false", "no")
+        return 200, {"ok": True, **git_ops.search_repo(
+            repo,
+            (query.get("q") or [""])[0],
+            case_sensitive=_flag({}, query, "case"),
+            whole_word=_flag({}, query, "word"),
+            regex=_flag({}, query, "regex"),
+            include=(query.get("include") or [""])[0],
+            exclude=(query.get("exclude") or [""])[0],
+            untracked=untracked,
+            max_matches=_int_query(query, "max", 500),
+        )}
     if path == "/api/save" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.save_file(repo, data.get("path"), data.get("text", ""))}
@@ -162,6 +176,11 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         return 200, {"ok": True, **git_ops.stage_paths(
             repo, data.get("paths") or [], data.get("mode", "stage"),
             _flag(data, query, "merge_moves"),
+        )}
+    if path == "/api/resolve-conflict" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.mark_conflicts_resolved(
+            repo, data.get("paths") or [], bool(data.get("resolved", True)),
         )}
     if path == "/api/stat" and method == "POST":
         repo = _repo_from(data, query)
@@ -172,6 +191,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/file-create" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.create_file(repo, data.get("path"), data.get("text", ""))}
+    if path == "/api/file-copy" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.copy_path(repo, data.get("src"), data.get("dest"))}
     if path == "/api/dir-create" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.create_dir(repo, data.get("path"))}
@@ -180,6 +202,11 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         if not data.get("confirm"):
             raise ApiError(400, "confirm_required", "删除文件需要确认")
         return 200, {"ok": True, **git_ops.delete_file(repo, data.get("path"))}
+    if path == "/api/dir-delete" and method == "POST":
+        repo = _repo_from(data, query)
+        if not data.get("confirm"):
+            raise ApiError(400, "confirm_required", "删除文件夹需要确认")
+        return 200, {"ok": True, **git_ops.delete_dir(repo, data.get("path"))}
     if path == "/api/file-rename" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.rename_file(repo, data.get("old"), data.get("new"))}
@@ -258,6 +285,11 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/tag-detail" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.tag_detail(repo, (query.get("name") or [""])[0])}
+    if path == "/api/remote-tag-detail" and method == "GET":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.remote_tag_detail(
+            repo, (query.get("remote") or [""])[0], (query.get("name") or [""])[0],
+        )}
     if path == "/api/remote-tags" and method == "GET":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.remote_tags(repo)}
@@ -308,6 +340,17 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/tag-edit" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.edit_tag(
+            repo, data.get("name"), data.get("new_name"), data.get("message"),
+        )}
+    if path == "/api/tag-edit-remote" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.edit_remote_tag(
+            repo, data.get("remote"), data.get("name"), data.get("new_name"),
+            data.get("message"), data.get("expected_sha"),
+        )}
+    if path == "/api/tag-edit-sync" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, **git_ops.edit_tag_sync(
             repo, data.get("name"), data.get("new_name"), data.get("message"),
         )}
     if path == "/api/log" and method == "GET":
@@ -380,7 +423,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send(status, _json_bytes(obj))
 
     def _send_error(self, exc: ApiError):
-        self._send_json(exc.status, {"ok": False, "code": exc.code, "error": exc.message})
+        payload = {"ok": False, "code": exc.code, "error": exc.message}
+        if getattr(exc, "detail", ""):
+            payload["detail"] = exc.detail
+        self._send_json(exc.status, payload)
 
     def _serve_blob(self, query: dict):
         repo = _repo_from({}, query)
@@ -391,6 +437,7 @@ class Handler(BaseHTTPRequestHandler):
         data, ctype = git_ops.read_blob(
             repo, rel, side or "", mode=mode, commit_hash=commit_hash,
             old_rel=(query.get("old_path") or [None])[0],
+            stash_ref=(query.get("stash") or [None])[0],
         )
         headers = {"X-Content-Type-Options": "nosniff"}
         if ctype == "image/svg+xml":

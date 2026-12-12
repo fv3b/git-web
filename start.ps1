@@ -29,10 +29,17 @@ try {
 
 $server = Join-Path $PSScriptRoot "server.py"
 $serverArg = '"' + $server + '"'
-Start-Process -FilePath "python" -ArgumentList @($serverArg, "--port", "$Port") -WindowStyle Hidden | Out-Null
+$python = (Get-Command python -ErrorAction SilentlyContinue).Source
+if (-not $python) {
+  Write-Error "python not found in PATH; git-web needs Python 3."
+  exit 1
+}
+Start-Process -FilePath $python -ArgumentList @($serverArg, "--port", "$Port") -WorkingDirectory $PSScriptRoot -WindowStyle Hidden | Out-Null
 
-for ($i = 0; $i -lt 20; $i++) {
-  Start-Sleep -Milliseconds 150
+# Cold start is ~3.5s (PowerShell + Python imports). 3s was too short and
+# made the plugin report failure just before the server became ready.
+for ($i = 0; $i -lt 60; $i++) {
+  Start-Sleep -Milliseconds 250
   if (Test-GitWeb) { exit 0 }
 }
 
