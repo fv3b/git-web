@@ -641,16 +641,9 @@
         return;
       }
       if (action === "reset") {
-        if (!(await window.GitWeb.confirm(
-          "还原冲突",
-          `丢弃 ${group.path} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`,
-          { okLabel: "还原冲突", danger: true },
-        ))) return;
         try {
-          await post("/api/discard", {
-            repo, paths: [group.path], confirm: true,
-            merge_moves: window.GitWeb.mergeMoves() ? 1 : 0,
-          });
+          if (!await GitApi.discard(repo, [group.path], window.GitWeb.mergeMoves(), "还原冲突",
+            `丢弃 ${group.path} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`, "还原冲突")) return;
           window.GitWeb.toast("已恢复冲突标记");
           await refresh();
           afterChange();
@@ -905,15 +898,10 @@
         : merged
           ? `恢复 ${only.old_path}，并删除 ${only.path}？这个移动会消失。`
           : `丢弃 ${label} 的全部改动？已暂存和未暂存的内容都会消失，且不可恢复。`;
-      if (!(await window.GitWeb.confirm(title, message, { okLabel: allConflict ? "还原冲突" : (merged ? "丢弃移动" : "丢弃"), danger: true }))) return;
-      // Remove cleanable rows immediately so the list never waits on the
-      // Git round-trip (and a stale status response cannot leave them behind).
-      dropPathsFromState([...new Set(items.filter((x) => !x.conflict).map((x) => x.path))]);
       try {
-        const r = await post("/api/discard", {
-          repo, paths, confirm: true,
-          merge_moves: merged ? 1 : (window.GitWeb.mergeMoves() ? 1 : 0),
-        });
+        const r = await GitApi.discard(repo, paths, merged || window.GitWeb.mergeMoves(), title, message,
+          allConflict ? "还原冲突" : (merged ? "丢弃移动" : "丢弃"));
+        if (!r) return;
         dropPathsFromState(r.clean || []);
         window.GitWeb.toast("已丢弃 " + label);
         await refresh();

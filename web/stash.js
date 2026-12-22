@@ -38,9 +38,10 @@
       emptyListText: "这条贮藏没有可显示的文件",
       emptyHunksText: "选择文件查看改动块",
       loadGroup: async (path) => {
-        const d = await get("/api/stash-diff", { repo, ref: state.ref, path, source:1 });
+        const hash = state.detail.hash;
+        const d = await get("/api/stash-diff", { repo, ref: hash, path, source:1 });
         const f = ((state.detail && state.detail.files) || []).find((x) => x.path === path);
-        const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, stash: state.ref, side })}`;
+        const blobUrl = (side) => `/api/blob?${new URLSearchParams({ repo, path, stash: hash, side })}`;
         return {
           path,
           status: (f && f.status) || "M",
@@ -111,14 +112,17 @@
 
     async function select(ref, quiet) {
       if (!ref) { clear(); return; }
-      if (quiet && state.ref === ref && state.detail) return;
+      const expected = opts.hashFor(ref);
+      if (quiet && state.ref === ref && state.detail?.hash === expected && expected) return;
       state.ref = ref;
+      state.detail = null;
       const meta = $("stash-meta");
       state.fileHunks.clear();
       meta.innerHTML = `<div class="hint pad">加载中…</div>`;
       try {
         const d = await get("/api/stash", { repo, ref });
         if (state.ref !== ref) return;
+        if (d.hash !== expected || d.hash !== opts.hashFor(ref)) throw Error("贮藏列表已变化，请刷新后重新选择");
         state.detail = d;
         meta.innerHTML = `
           <div class="commit-hash">${esc(d.ref)}</div>
@@ -129,9 +133,9 @@
             <button class="btn small" id="stash-pop">弹出</button>
             <button class="btn small danger" id="stash-drop">删除…</button>
           </div>`;
-        $("stash-apply").onclick = () => opts.onApply && opts.onApply(d.ref, false);
-        $("stash-pop").onclick = () => opts.onApply && opts.onApply(d.ref, true);
-        $("stash-drop").onclick = () => opts.onDrop && opts.onDrop(d.ref);
+        $("stash-apply").onclick = () => opts.onApply && opts.onApply(d, false);
+        $("stash-pop").onclick = () => opts.onApply && opts.onApply(d, true);
+        $("stash-drop").onclick = () => opts.onDrop && opts.onDrop(d);
         await state.fileHunks.setFiles(d.files || []);
       } catch (e) {
         if (state.ref !== ref) return;

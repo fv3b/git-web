@@ -316,11 +316,11 @@
           e.preventDefault();
           if (!window.GitCtx) return;
           GitCtx.menu(e, [
-            { label: "应用", run: () => applyStash(s.ref, false) },
-            { label: "弹出", run: () => applyStash(s.ref, true) },
+            { label: "应用", run: () => applyStash(s, false) },
+            { label: "弹出", run: () => applyStash(s, true) },
             null,
             { label: "复制引用", run: () => GitCtx.copy(s.ref) },
-            { label: "删除…", danger: true, run: () => dropStash(s.ref) },
+            { label: "删除…", danger: true, run: () => dropStash(s) },
           ]);
         };
         list.appendChild(btn);
@@ -353,6 +353,7 @@
             remoteRows.push({
               name: tagName, remote, isRemote: true,
               sha: entry.commit || entry.sha || "",
+              commit_time: entry.commit_time,
               annotated: false, message: "",
             });
           }
@@ -366,8 +367,9 @@
       if (!localRows.length && !remoteRows.length && !showTagStatus) {
         tags.innerHTML = `<div class="hint pad-sm">${tagLocalOnly ? "没有本地标签" : "没有标签"}</div>`;
       }
-      for (const t of localRows) tags.appendChild(refRow("tag", t));
-      for (const item of remoteRows) tags.appendChild(refRow("tag", item));
+      const rows = [...localRows, ...remoteRows];
+      rows.sort((a, b) => (b.commit_time ?? -1) - (a.commit_time ?? -1));
+      for (const item of rows) tags.appendChild(refRow("tag", item));
       if (showTagStatus) {
         const status = document.createElement("div");
         status.className = "tag-loading" + (state.remoteTagsError ? " tag-loading-error" : "");
@@ -634,8 +636,9 @@
         historyPane = el;
       } else {
         window.GitStashView.mount(el, repo, info, {
-          onApply: (ref, pop) => applyStash(ref, pop),
-          onDrop: (ref) => dropStash(ref),
+          hashFor: ref => state.stashes.find(s => s.ref === ref)?.hash,
+          onApply: applyStash,
+          onDrop: dropStash,
         });
         stashPane = el;
       }
@@ -1114,6 +1117,7 @@
       state.remoteTags[remote].tags[name] = {
         sha: (localTag && localTag.sha) || "",
         commit: (localTag && (localTag.object_sha || localTag.sha)) || "",
+        commit_time: localTag?.commit_time,
       };
       state.remoteTagsLoaded = true;
     }
@@ -1690,7 +1694,7 @@
         runningLabel: "拉取中…",
         task: async () => {
           try {
-            await post("/api/pull", { repo, remote, branch: currentInfo().branch });
+            await post("/api/pull", { repo, remote, branch });
           } catch (e) {
             autoFetch(true);
             throw e;
@@ -1869,10 +1873,10 @@
       });
     }
 
-    async function applyStash(ref, pop) {
+    async function applyStash({ref, hash}, pop) {
       let failure;
       try {
-        await post("/api/stash-apply", { repo, ref, pop });
+        await post("/api/stash-apply", { repo, ref, hash, pop });
         window.GitWeb.toast(pop ? "已弹出贮藏" : "已应用贮藏");
       } catch (e) {
         failure = e;
@@ -1886,16 +1890,15 @@
       }
     }
 
-    async function dropStash(ref) {
+    async function dropStash({ref, hash, message}) {
       if (!ref) return;
-      if (!(await window.GitWeb.confirm("删除贮藏", `删除 ${ref}？删除后不可恢复。`, { okLabel: "删除", danger: true }))) return;
+      if (!(await window.GitWeb.confirm("删除贮藏", `删除 ${ref}（${hash.slice(0, 8)}）？\n${message}\n删除后不可恢复。`, { okLabel: "删除", danger: true }))) return;
       try {
-        await post("/api/stash-drop", { repo, ref });
+        await post("/api/stash-drop", { repo, ref, hash });
         window.GitWeb.toast("已删除贮藏 " + ref);
         if (state.selectedStash === ref) state.selectedStash = null;
       } catch (e) {
         window.GitWeb.toast("删除贮藏失败：" + e.message, "err");
-        return;
       }
       await refreshMetadata();
     }

@@ -312,7 +312,7 @@
       ],
     }).then((v) => v === true);
   }
-  function promptDialog(title, label, value) {
+  function promptDialog(title, label, value, {preserveSpaces = false} = {}) {
     const body = document.createElement("label");
     body.className = "dialog-field";
     const span = document.createElement("span");
@@ -327,7 +327,7 @@
       body,
       actions: [
         { label: "取消", value: null },
-        { label: "确定", kind: "primary", getValue: () => input.value.trim() || null },
+        { label: "确定", kind: "primary", getValue: () => (preserveSpaces ? input.value : input.value.trim()) || null },
       ],
     }).then((v) => (typeof v === "string" ? v : undefined));
   }

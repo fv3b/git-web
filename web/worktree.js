@@ -456,7 +456,7 @@
             ...(state.copyPaths.length ? [{ label: "粘贴到此处", run: () => copyInto(dirPath) }] : []),
             null,
             { label: "复制路径", run: () => copyPathText([dirPath]) },
-            ...(onDisk ? [{ label: "删除文件夹…", danger: true, run: () => deleteDir(dirPath) }] : []),
+            ...(onDisk ? [{ label: "删除文件夹…", danger: true, run: () => deleteMany([dirPath], true) }] : []),
           ]);
         };
         dir.append(head, body);
@@ -1228,7 +1228,7 @@
     async function saveAsNewTab(tab, text) {
       if (!tab || !tab.newFile) return;
       const raw = await window.GitWeb.prompt(
-        "保存新文件", "文件路径（相对仓库根）：", "",
+        "保存新文件", "文件路径（相对仓库根）：", "", {preserveSpaces:true},
       );
       if (!raw) return;
       const rel = normalizeRel(raw);
@@ -1531,7 +1531,7 @@
       const finish = async (commit) => {
         if (done) return;
         done = true;
-        const next = input.value.trim();
+        const next = input.value;
         if (!commit || !next || next === current) { input.replaceWith(label); return; }
         if (/[\\/]/.test(next)) {
           window.GitWeb.toast("只改文件名，不能包含路径", "err");
@@ -1573,7 +1573,7 @@
       }
     }
 
-    async function deleteMany(paths) {
+    async function deleteMany(paths, directory = false) {
       if (!paths.length) return;
       const targets = paths.filter((path) => {
         const f = state.files.find((x) => x.path === path);
@@ -1583,43 +1583,26 @@
         window.GitWeb.toast("选中的文件在本地都已不存在");
         return;
       }
-      if (!(await window.GitWeb.confirm("删除文件", `删除选中的 ${targets.length} 个文件？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
-      let ok = 0;
-      for (const path of targets) {
-        try {
-          await post("/api/file-delete", { repo, path, confirm: true });
-          ok++;
-          await closeTab(path);
-        } catch (e) {
-          window.GitWeb.toast(`删除 ${path} 失败：${e.message}`, "err");
-        }
-      }
-      const skipped = paths.length - targets.length;
-      await refreshFiles(
-        ok ? `已删除 ${ok} 个文件${skipped ? `，跳过 ${skipped} 个本地已不存在的` : ""}` : "没有删除文件",
-      );
-    }
-
-    async function deleteDir(dirPath) {
-      if (!dirPath) return;
-      const prefix = dirPath + "/";
-      const affected = state.tabs.filter((t) => t.path === dirPath || t.path.startsWith(prefix));
-      const dirty = affected.some((t) => t.dirty);
-      const extra = dirty ? "\n\n文件夹里有未保存的修改，删除后会丢失。" : "";
-      if (!(await window.GitWeb.confirm(
-        "删除文件夹",
-        `删除文件夹 ${dirPath} 及其中的所有内容？此操作不可撤销。${extra}`,
-        { okLabel: "删除", danger: true },
-      ))) return;
-      try {
-        await post("/api/dir-delete", { repo, path: dirPath, confirm: true });
-      } catch (e) {
-        window.GitWeb.toast(`删除文件夹 ${dirPath} 失败：${e.message}`, "err");
+      const affected = () => state.tabs.filter(t => targets.includes(t.path) ||
+        (directory && t.path.startsWith(targets[0] + "/")));
+      if (affected().some(t => t.dirty)) {
+        window.GitWeb.toast("选中范围内有未保存的编辑，请先保存或关闭对应标签", "err");
         return;
       }
-      for (const tab of affected) tab.dirty = false;
-      for (const tab of affected) await closeTab(tab.path);
-      await refreshFiles(`已删除文件夹 ${dirPath}`);
+      const label = targets.length === 1 ? `「${targets[0]}」` : `选中的 ${targets.length} 个文件`;
+      try {
+        const result = await GitApi.confirmPaths(directory ? "dir-delete" : "file-delete",
+          {repo, paths:targets, directory}, directory ? "删除文件夹" : "删除文件",
+          snapshot => directory
+            ? `删除文件夹${label}及其中全部内容（共 ${snapshot.files} 个文件，含隐藏和忽略文件）？此操作不可撤销。`
+            : `删除${label}？此操作不可撤销。`, "删除");
+        if (!result) return;
+        for (const tab of affected()) if (!tab.dirty) await closeTab(tab.path);
+        await refreshFiles(`已删除${label}`);
+      } catch (e) {
+        window.GitWeb.toast(`删除失败：${e.message}`, "err");
+        await refreshFiles();
+      }
     }
 
     function dirOf(path) {
@@ -1633,7 +1616,7 @@
 
     async function newFileIn(dir) {
       const raw = await window.GitWeb.prompt(
-        "新建文件", "新文件路径（相对仓库根）：", dir ? dir + "/" : "",
+        "新建文件", "新文件路径（相对仓库根）：", dir ? dir + "/" : "", {preserveSpaces:true},
       );
       if (!raw) return;
       const rel = normalizeRel(raw);
@@ -1649,7 +1632,7 @@
 
     async function newDirIn(dir) {
       const raw = await window.GitWeb.prompt(
-        "新建文件夹", "新文件夹路径（相对仓库根）：", dir ? dir + "/" : "",
+        "新建文件夹", "新文件夹路径（相对仓库根）：", dir ? dir + "/" : "", {preserveSpaces:true},
       );
       if (!raw) return;
       const rel = normalizeRel(raw);
@@ -1767,27 +1750,21 @@
       }
       const isConflict = f.status === "C";
       const discardConflict = async () => {
-        if (!(await window.GitWeb.confirm(
-          "还原冲突",
-          `丢弃 ${f.path} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`,
-          { okLabel: "还原冲突", danger: true },
-        ))) return;
-        post("/api/discard", {
-          repo, paths: [f.path], confirm: true,
-          merge_moves: 0,
-        }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+        try {
+          if (!await GitApi.discard(repo, [f.path], false, "还原冲突",
+            `丢弃 ${f.path} 的本地解决改动，恢复 Git 生成的冲突标记？冲突仍然存在。`, "还原冲突")) return;
+          closeTab(f.path);
+          afterFileOp();
+        } catch (err) { window.GitWeb.toast(err.message, "err"); }
       };
       const discardMove = async () => {
         if (!f.old_path) return;
-        if (!(await window.GitWeb.confirm(
-          "丢弃移动",
-          `恢复 ${f.old_path}，并删除 ${f.path}？`,
-          { okLabel: "丢弃移动", danger: true },
-        ))) return;
-        post("/api/discard", {
-          repo, paths: [f.path], confirm: true,
-          merge_moves: 1,
-        }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
+        try {
+          if (!await GitApi.discard(repo, [f.path], true, "丢弃移动",
+            `恢复 ${f.old_path}，并删除 ${f.path}？`, "丢弃移动")) return;
+          closeTab(f.path);
+          afterFileOp();
+        } catch (err) { window.GitWeb.toast(err.message, "err"); }
       };
       const onDisk = f.exists !== false;
       const items = [
@@ -1827,16 +1804,13 @@
       if (onDisk) {
         items.push(
           { label: "重命名…", run: async () => {
-            const n = await window.GitWeb.prompt("重命名", "新路径（相对仓库根）：", f.path);
+            const n = await window.GitWeb.prompt("重命名", "新路径（相对仓库根）：", f.path, {preserveSpaces:true});
             if (!n || n === f.path) return;
             post("/api/file-rename", { repo, old: f.path, new: n }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
           } },
           f.old_path
             ? { label: "丢弃这次移动…", danger: true, run: discardMove }
-            : { label: "删除…", danger: true, run: async () => {
-              if (!(await window.GitWeb.confirm("删除文件", `删除 ${f.path}？此操作不可撤销。`, { okLabel: "删除", danger: true }))) return;
-              post("/api/file-delete", { repo, path: f.path, confirm: true }).then(() => { closeTab(f.path); afterFileOp(); }).catch((err) => window.GitWeb.toast(err.message, "err"));
-            } },
+            : { label: "删除…", danger: true, run: () => deleteMany([f.path]) },
         );
       }
       menuAt(e, items);

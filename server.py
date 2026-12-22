@@ -11,6 +11,7 @@ import os
 import socketserver
 import subprocess
 import sys
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -76,7 +77,21 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict:
     return data
 
 
+_write_locks = [threading.Lock() for _ in range(64)]
+_mutations = set(("save stage resolve-conflict file-create file-copy dir-create file-delete dir-delete delete-snapshot "
+                  "file-rename index-restore git-block commit pull stash stash-apply stash-drop checkout "
+                  "branch branch-delete merge merge-abort reset git-edit discard-snapshot discard").split())
+
+
 def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, dict]:
+    if method == "POST" and path.removeprefix("/api/") in _mutations:
+        repo = _repo_from(data, query)
+        with _write_locks[hash(repo) % len(_write_locks)]:
+            return _dispatch(method, path, query, data)
+    return _dispatch(method, path, query, data)
+
+
+def _dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, dict]:
     if path == "/api/health":
         return 200, {"ok": True, "app": APP_NAME}
     if path == "/api/copy-paths" and method == "POST":
@@ -208,16 +223,17 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/dir-create" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.create_dir(repo, data.get("path"))}
-    if path == "/api/file-delete" and method == "POST":
+    if path in ("/api/delete-snapshot", "/api/file-delete", "/api/dir-delete") and method == "POST":
         repo = _repo_from(data, query)
+        paths = data.get("paths", [data.get("path")])
+        if path == "/api/delete-snapshot":
+            return 200, {"ok": True, "snapshot": git_ops.delete_snapshot(repo, paths, data.get("directory") is True)}
         if not data.get("confirm"):
-            raise ApiError(400, "confirm_required", "删除文件需要确认")
-        return 200, {"ok": True, **git_ops.delete_file(repo, data.get("path"))}
-    if path == "/api/dir-delete" and method == "POST":
-        repo = _repo_from(data, query)
-        if not data.get("confirm"):
-            raise ApiError(400, "confirm_required", "删除文件夹需要确认")
-        return 200, {"ok": True, **git_ops.delete_dir(repo, data.get("path"))}
+            raise ApiError(400, "confirm_required", "删除需要确认")
+        if not data.get("expected"):
+            raise ApiError(428, "version_required", "缺少删除前的文件版本，请刷新页面后重试")
+        return 200, {"ok": True, **git_ops.delete_paths(
+            repo, paths, path == "/api/dir-delete", expected=data["expected"])}
     if path == "/api/file-rename" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.rename_file(repo, data.get("old"), data.get("new"))}
@@ -287,10 +303,10 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
         )}
     if path == "/api/stash-apply" and method == "POST":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.stash_apply(repo, data.get("ref"), bool(data.get("pop")))}
+        return 200, {"ok": True, **git_ops.stash_apply(repo, data.get("ref"), bool(data.get("pop")), expected=data.get("hash"))}
     if path == "/api/stash-drop" and method == "POST":
         repo = _repo_from(data, query)
-        return 200, {"ok": True, **git_ops.stash_drop(repo, data.get("ref"))}
+        return 200, {"ok": True, **git_ops.stash_drop(repo, data.get("ref"), expected=data.get("hash"))}
     if path == "/api/checkout" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.checkout(repo, data.get("branch"))}
@@ -355,10 +371,13 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if path == "/api/merge-abort" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.merge_abort(repo)}
+    if path == "/api/reset-snapshot" and method == "GET":
+        return 200, {"ok": True, "snapshot": git_ops.reset_snapshot(_repo_from(data, query))}
     if path == "/api/reset" and method == "POST":
         repo = _repo_from(data, query)
         return 200, {"ok": True, **git_ops.reset(
             repo, data.get("commit"), data.get("mode"), bool(data.get("confirm")),
+            expected=data.get("expected"),
         )}
     if path == "/api/tag" and method == "POST":
         repo = _repo_from(data, query)
@@ -419,12 +438,17 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
             data.get("old_lines") or [], data.get("new_lines") or [],
             ranges=data.get("ranges"), expected=data.get("expected"),
         )}
+    if path == "/api/discard-snapshot" and method == "POST":
+        repo = _repo_from(data, query)
+        return 200, {"ok": True, "snapshot": git_ops.discard_snapshot(
+            repo, data.get("paths"), _flag(data, query, "merge_moves"))}
     if path == "/api/discard" and method == "POST":
         repo = _repo_from(data, query)
         if not data.get("confirm"):
             raise ApiError(400, "confirm_required", "丢弃改动需要确认")
         return 200, {"ok": True, **git_ops.discard_paths(
             repo, data.get("paths") or [], _flag(data, query, "merge_moves"),
+            expected=data.get("expected"),
         )}
     if path == "/api/open-folder" and method == "POST":
         repo = _repo_from(data, query)

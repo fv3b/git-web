@@ -342,6 +342,7 @@ html[data-theme="dark"] .git-hint { box-shadow: 0 8px 28px rgba(0,0,0,.55); }
 .dir-row { color: var(--muted); font-weight: 600; }
 .twisty { width: 12px; color: var(--faint); }
 .fname { overflow: hidden; text-overflow: ellipsis; }
+.fname, .sname, .flat-dir, .status-file-dir { white-space: pre; }
 .file-row .fname { color: var(--ink); flex: 0 0 auto; overflow: visible; text-overflow: clip; }
 .file-row { min-width: max-content; }
 .tree-row.file-row.conflict-row { background: rgba(185, 28, 28, .06); box-shadow: inset 3px 0 var(--bad); }

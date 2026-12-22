@@ -27,6 +27,7 @@
     order: [...OPTIONAL_COLS],
     visible: { stat: true, date: true, author: true, hash: true },
     statMode: "lines",
+    dateMode: "absolute",
     authorMode: "name",
   };
 
@@ -83,6 +84,7 @@
         order,
         visible,
         statMode,
+        dateMode: saved.dateMode === "relative" ? "relative" : "absolute",
         authorMode,
       };
     } catch (error) {
@@ -101,6 +103,7 @@
         order: [...(cols.order || OPTIONAL_COLS)],
         visible: { ...cols.visible },
         statMode: cols.statMode === "files" ? "files" : "lines",
+        dateMode: cols.dateMode,
         authorMode: ["name", "email", "both"].includes(cols.authorMode) ? cols.authorMode : "name",
       }));
     } catch (error) { /* storage may be unavailable */ }
@@ -220,10 +223,6 @@
       e.preventDefault();
       openColumnMenu(e);
     });
-
-    function currentBranch() {
-      return ((window.GitWeb && window.GitWeb.state && window.GitWeb.state.info) || info || {}).branch || "";
-    }
 
     function updateChips() {
       if (state.path) {
@@ -588,10 +587,10 @@
           };
           actions.append(up, down);
           row.append(check, name);
-          if (key === "stat") {
+          if (key === "stat" || key === "date") {
             const sub = document.createElement("span");
             sub.className = "history-col-subchecks";
-            const parts = [
+            const parts = key === "date" ? [["absolute", "具体日期"], ["relative", "相对时间"]] : [
               ["files", "文件数"],
               ["lines", "行数"],
             ];
@@ -600,11 +599,11 @@
               toggle.className = "history-col-subcheck";
               const input = document.createElement("input");
               input.type = "radio";
-              input.name = "history-stat-mode";
-              input.checked = state.cols.statMode === mode;
+              input.name = `history-${key}-mode`;
+              input.checked = state.cols[`${key}Mode`] === mode;
               input.onchange = () => {
-                state.cols.statMode = mode;
-                state.cols.visible.stat = true;
+                state.cols[`${key}Mode`] = mode;
+                state.cols.visible[key] = true;
                 commitLayout();
               };
               toggle.append(input, document.createTextNode(label));
@@ -738,7 +737,14 @@
             return `<div class="col-desc" title="${esc(move + c.subject)}">${refsHtml(c.refs)}<span class="subject">${esc(move + c.subject)}</span></div>`;
           }
           if (key === "stat") return `<div class="col-stat" title="${esc(statTitle(c))}">${statHtml(c)}</div>`;
-          if (key === "date") return `<div class="col-date">${esc(fmtDate(c.date))}</div>`;
+          if (key === "date") {
+            const exact = esc(fmtDate(c.date));
+            const time = Date.parse(c.date);
+            if (state.cols.dateMode === "relative" && Number.isFinite(time)) {
+              return `<div class="col-date" data-time="${time}" title="${exact}">${relativeDate(time)}</div>`;
+            }
+            return `<div class="col-date">${exact}</div>`;
+          }
           if (key === "author") return `<div class="col-author" title="${esc(authorTitle(c))}">${esc(authorText(c))}</div>`;
           return `<div class="col-hash" title="${esc(c.hash)}">${esc(c.hash.slice(0, 7))}</div>`;
         }).join("");
@@ -777,6 +783,18 @@
         more.onclick = () => loadMore();
         body.appendChild(more);
       }
+    }
+
+    function relativeDate(time) {
+      const delta = Date.now() - time;
+      const minutes = Math.abs(delta) / 60000;
+      if (minutes < 1) return "刚刚";
+      const days = minutes / 1440;
+      const [value, unit] = days >= 365 ? [days / 365, "年"]
+        : days >= 30 ? [days / 30, "个月"]
+        : days >= 1 ? [days, "天"]
+        : minutes >= 60 ? [minutes / 60, "小时"] : [minutes, "分钟"];
+      return `${Math.floor(value)}${unit}${delta >= 0 ? "前" : "后"}`;
     }
 
     function fmtDate(iso) {
@@ -1402,15 +1420,27 @@
       }
     }
 
-    function resetMenu(hash) {
+    async function resetMenu(hash) {
+      const shown = window.GitWeb.state?.info || info;
+      let expected;
+      try {
+        expected = (await get("/api/reset-snapshot", {repo})).snapshot;
+      } catch (e) {
+        return window.GitWeb.toast("无法核对仓库状态：" + e.message, "err");
+      }
+      if (!root.isConnected) return;
+      const branch = expected.branch.replace(/^refs\/heads\//, "");
+      if (shown.head !== expected.head || (shown.detached ? "" : shown.branch) !== branch) {
+        return window.GitWeb.toast("当前分支或提交已变化，请刷新后重试", "err");
+      }
       const bodyEl = document.createElement("div");
       bodyEl.className = "reset-body";
       bodyEl.innerHTML = `
-        <p>把 <b>${esc(currentBranch() || "当前分支")}</b> 重置到 <code>${esc(hash.slice(0, 7))}</code>。</p>
+        <p>把 <b>${esc(branch || "分离的 HEAD")}</b> 从 <code>${esc(expected.head.slice(0, 7))}</code> 重置到 <code>${esc(hash.slice(0, 7))}</code>。</p>
         <div class="reset-options">
-          <button class="btn" data-mode="soft"><b>软合并</b><span>保留暂存区和工作区</span></button>
-          <button class="btn" data-mode="mixed"><b>混合合并</b><span>重置暂存区，保留工作区</span></button>
-          <button class="btn danger" data-mode="hard"><b>强行合并</b><span>丢弃暂存区和工作区改动</span></button>
+          <button class="btn" data-mode="soft"><b>软重置</b><span>保留暂存区和工作区</span></button>
+          <button class="btn" data-mode="mixed"><b>混合重置</b><span>重置暂存区，保留工作区</span></button>
+          <button class="btn danger" data-mode="hard"><b>硬重置</b><span>丢弃暂存区和工作区改动</span></button>
         </div>`;
       window.GitWeb.showModal({
         title: "重置当前分支到此次提交",
@@ -1420,9 +1450,9 @@
       bodyEl.querySelectorAll("[data-mode]").forEach((b) => {
         b.onclick = async () => {
           const mode = b.getAttribute("data-mode");
-          if (mode === "hard" && !(await window.GitWeb.confirm("强行合并", "强行合并会丢弃所有未提交改动，且不可恢复。继续？", { okLabel: "强行合并", danger: true }))) return;
+          if (mode === "hard" && !(await window.GitWeb.confirm("硬重置", `将 ${branch || "分离的 HEAD"} 重置到 ${hash.slice(0, 7)}，暂存和已跟踪文件的本地修改将丢失。如需覆盖未跟踪或已忽略的文件，操作会停止。继续？`, { okLabel: "硬重置", danger: true }))) return;
           try {
-            await post("/api/reset", { repo, commit: hash, mode, confirm: mode === "hard" });
+            await post("/api/reset", { repo, commit: hash, mode, expected, confirm: mode === "hard" });
             window.GitWeb.hideModal();
             window.GitWeb.toast("已重置（" + mode + "）");
             reload();
@@ -1493,7 +1523,15 @@
     root.__setPath = (path) => { setPath(path); };
     root.__focusRef = focusRef;
     root.__clearFilters = () => clearFilters();
+    const dateTimer = setInterval(() => {
+      if (state.cols.dateMode !== "relative") return;
+      for (const cell of root.querySelectorAll(".col-date[data-time]")) {
+        const text = relativeDate(Number(cell.dataset.time));
+        if (cell.textContent !== text) cell.textContent = text;
+      }
+    }, 60000);
     root.__destroy = () => {
+      clearInterval(dateTimer);
       query?.abort();
       query = new AbortController();
       query.abort();
