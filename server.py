@@ -27,6 +27,7 @@ import shared_state
 import edit_sessions
 import text_merge
 import git_ops  # noqa: E402
+import local_history
 from paths import ApiError, resolve_path, resolve_repo, run_git_text  # noqa: E402
 
 WEB_ROOT = HERE / "web"
@@ -78,7 +79,7 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict:
 
 
 _write_locks = [threading.Lock() for _ in range(64)]
-_mutations = set(("save stage resolve-conflict file-create file-copy dir-create file-delete dir-delete delete-snapshot "
+_mutations = set(("local-history save stage resolve-conflict file-create file-copy dir-create file-delete dir-delete delete-snapshot "
                   "file-rename index-restore git-block commit pull stash stash-apply stash-drop checkout "
                   "branch branch-delete merge merge-abort reset git-edit discard-snapshot discard").split())
 
@@ -87,6 +88,9 @@ def api_dispatch(method: str, path: str, query: dict, data: dict) -> tuple[int, 
     if method == "POST" and path.removeprefix("/api/") in _mutations:
         repo = _repo_from(data, query)
         with _write_locks[hash(repo) % len(_write_locks)]:
+            if path == "/api/local-history":
+                return 200, {"ok": True, **local_history.dispatch(repo, data)}
+            local_history.before(repo, path.removeprefix("/api/"), data)
             return _dispatch(method, path, query, data)
     return _dispatch(method, path, query, data)
 

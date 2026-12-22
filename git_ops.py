@@ -1304,6 +1304,9 @@ def save_file(repo: Path, rel: str, text: str, *, expected_sha: str | None) -> d
     else:
         _editable_text(path.read_bytes())
     data = text.encode("utf-8")
+    if not restored and expected_sha is not None:
+        import local_history
+        local_history.capture(repo, "save", [rel], expected=expected_sha)
     _atomic_write(path, data, expected_sha=expected_sha)
     _forget_resolved(repo, [rel])
     return {
@@ -1773,6 +1776,8 @@ def delete_paths(repo, paths, directory=False, *, expected):
     if expected != snapshot:
         raise ApiError(409, "delete_changed", "分支、文件或目录内容已变化，未删除任何文件，请刷新后重新确认")
     result = {"paths": paths, "path": paths[0]}
+    import local_history
+    local_history.capture(repo, "delete", [p for p,s in entries.items() if s[0] != "dir"], states=entries)
     if directory:
         result["tracked"] = run_git_bytes(repo, ["ls-files", "-z", "--", paths[0]]).count(b"\0")
     # Delete only confirmed names, children first. rmdir refuses a newly
@@ -4500,6 +4505,10 @@ def discard_paths(repo: Path, paths: list[str], merge_moves: bool = False, *, ex
     by_new = {p["new"]: p for p in pairs}
     by_old = {p["old"]: p for p in pairs}
     removed: set[tuple[str, str]] = set()
+    import local_history
+    local_history.capture(repo, "discard", set(paths) | set(by_new) | set(by_old), index=True)
+    if discard_snapshot(repo, paths, merge_moves) != expected:
+        raise ApiError(409, "discard_changed", "留存期间文件已变化，请重新确认")
     done: list[str] = []
     head = snapshot["head"]
     for rel in paths:

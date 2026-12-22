@@ -55,6 +55,11 @@ if (-not $python) {
   Write-Error "python not found in PATH; git-web needs Python 3."
   exit 1
 }
+& $python -c "import importlib.util,sys;sys.exit(importlib.util.find_spec('win32crypt') is None)"
+if ($LASTEXITCODE) {
+  & $python -m pip install pywin32
+  if ($LASTEXITCODE) { throw "GitWeb local history requires pywin32" }
+}
 Start-Process -FilePath $python -ArgumentList @($serverArg, "--port", "$Port") -WorkingDirectory $PSScriptRoot -WindowStyle Hidden | Out-Null
 
 # Cold start is ~3.5s (PowerShell + Python imports). 3s was too short and
