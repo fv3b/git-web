@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-web editor</title>
+<script>
+  try { if (localStorage.getItem("git-web.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}
+</script>
+<link rel="stylesheet" href="/web/editor-core.css">
+<link rel="stylesheet" href="/web/editor.css">
+</head>
+<body class="git-web-frame">
+<div class="banner error" id="err-banner" style="display:none"></div>
+<div class="banner conf" id="draft-banner" style="display:none">
+  <b id="draft-label"></b>
+  <select id="draft-list" aria-label="选择草稿"></select>
+  <button class="btn" id="draft-review">查看差异并合并</button>
+  <button class="btn" id="draft-discard">丢弃所选草稿</button>
+</div>
+<div class="banner conf" id="conf-banner" style="display:none">
+  <b>磁盘上的文件刚被外部修改</b>，而本页还有未保存的编辑，两边可能冲突。
+  <span class="acts">
+    <button id="conf-review" class="btn">审阅并保存</button>
+    <button id="conf-compare" class="btn">比较</button>
+  </span>
+</div>
+<div class="main">
+  <div class="editor-wrap">
+    <div id="editor"><div class="hint" style="padding:20px">加载中…</div></div>
+    <div class="statusbar">
+      <span id="sb-pos">行 1 : 列 1</span>
+      <span id="sb-cnt">0 字符</span>
+      <span class="sp"></span>
+      <span id="index-history" hidden>暂存区
+        <button id="index-undo" title="撤销本页上一次暂存区修改">↶ 撤销</button>
+        <button id="index-redo" title="重做本页暂存区修改">↷ 重做</button>
+      </span>
+      <span class="st-diskstate synced" id="sb-disk">已同步</span>
+      <span id="sb-dirty" class="dirty" style="display:none">● 未保存</span>
+      <span id="sb-dv" class="hint" style="display:none"></span>
+      <label class="copy-opt" title="编辑器字号"><select id="opt-font-size" aria-label="编辑器字号"></select> 字号</label>
+      <label class="copy-opt" title="复制时带行号和 +/−"><input type="checkbox" id="opt-copy-lines"> 复制含行号</label>
+      <label class="copy-opt" title="复制多行时包含删除行"><input type="checkbox" id="opt-copy-deleted"> 复制含删除行</label>
+      <span id="sb-shortcuts">Ctrl+S 保存 · <button id="sb-undo" title="Ctrl+Z 或 Alt+退格">↶ 撤销</button> <button id="sb-redo" title="Ctrl+Shift+Z 或 Ctrl+Y">↷ 重做</button></span>
+    </div>
+  </div>
+</div>
+<div id="toast"></div>
+<dialog id="review-overwrite">
+  <form method="dialog">
+    <b>将覆盖手动编辑的内容</b>
+    <p>当前范围</p><pre></pre>
+    <p>替换为</p><pre></pre>
+    <button class="btn" value="cancel" autofocus>取消</button>
+    <button class="btn" value="apply">确认替换</button>
+  </form>
+</dialog>
+<dialog id="range-preview" aria-label="核对改动范围">
+  <form method="dialog">
+    <b id="range-title"></b>
+    <p id="range-note"></p>
+    <div id="range-fragment">
+      <div>操作前</div><pre id="range-before"></pre>
+      <div>操作后</div><pre id="range-after"></pre>
+    </div>
+    <details id="range-full">
+      <summary>查看并编辑完整暂存结果</summary>
+      <p>下方是确认后将写入暂存区的全文，相对当前暂存区显示差异。编辑仅在此次确认后生效，折叠仍保留修改。</p>
+      <div id="range-editor"></div>
+    </details>
+    <button class="btn" value="cancel" autofocus>取消</button>
+    <button class="btn" value="apply" id="range-apply"></button>
+  </form>
+</dialog>
+<dialog id="review" aria-label="合并并保存">
+  <div class="review-bar"><b id="review-title"></b><span id="review-info"></span>
+    <button class="btn" id="review-prev">上一处</button><button class="btn" id="review-next">下一处</button>
+  </div>
+  <div class="review-pair">
+    <section><b id="mine-title">我的版本</b><div id="review-mine"></div></section>
+    <section><b id="disk-title">磁盘最新版本</b><div id="review-disk"></div></section>
+  </div>
+  <div class="review-bar"><b>合并结果 · 可编辑，标出相对左上方的变化</b>
+    <span id="review-conflicts"></span>
+    <button class="btn" id="review-own">采用我的</button><button class="btn" id="review-other">采用磁盘</button>
+    <button class="btn" id="review-manual">已手动解决</button>
+  </div>
+  <div id="review-result"></div>
+  <div class="review-bar"><span id="review-status" role="status"></span>
+    <button class="btn" id="review-later">稍后处理</button>
+    <button class="btn" id="review-confirm">确认合并并保存</button>
+  </div>
+</dialog>
+<script src="/vendor/cm-bundle.js"></script>
+<script src="/web/shared.js"></script>
+<script src="/web/editor-core.js"></script>
+<script src="/web/ctx.js"></script>
+<script src="/web/editor-actions.js"></script>
+<script src="/web/save-review.js"></script>
+<script src="/web/drafts.js"></script>
+<script src="/web/line-source.js"></script>
+<script src="/web/editor-frame.js"></script>
+</body>
+</html>

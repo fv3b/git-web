@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Git 工作台</title>
+<link rel="icon" href="/web/git-navy.svg?v=3" type="image/svg+xml" sizes="any">
+<script>
+  try { if (localStorage.getItem("git-web.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}
+</script>
+<link rel="stylesheet" href="/web/styles.css">
+<link rel="stylesheet" href="/web/editor-core.css">
+</head>
+<body>
+<header class="app-head hidden" id="app-head">
+  <button class="view-switch" id="btn-view-switch" type="button" title="切换页面">
+    <span id="view-switch-label">文件管理</span><span class="view-switch-icon" aria-hidden="true">⇄</span>
+  </button>
+  <div class="repo-block">
+    <div class="repo-line">
+      <b id="repo-name">—</b>
+      <span class="repo-branch" id="repo-branch"></span>
+      <span class="repo-badges" id="repo-badges"></span>
+      <span class="repo-dirty" id="repo-dirty"></span>
+    </div>
+  </div>
+  <span class="sp"></span>
+  <button class="brand" id="btn-home" title="回到首页">Git 工作台</button>
+  <button class="theme-btn settings-btn" id="btn-settings" type="button" title="显示设置" aria-label="显示设置">⋯</button>
+  <button class="theme-btn" data-theme-toggle type="button" title="切换到夜间模式" aria-label="切换夜间模式" aria-pressed="false">夜</button>
+</header>
+<main id="app"></main>
+<div id="toast"></div>
+<div class="modal-mask" id="modal-mask">
+  <div class="modal" id="modal-box"></div>
+</div>
+<script src="/web/api.js"></script>
+<script src="/web/shared.js"></script>
+<script src="/web/hint.js"></script>
+<script src="/web/ctx.js"></script>
+<script src="/web/split.js"></script>
+<script src="/web/badges.js"></script>
+<script src="/web/image-diff.js"></script>
+<script src="/web/large-text.js"></script>
+<script src="/vendor/cm-bundle.js"></script>
+<script src="/web/editor-core.js"></script>
+<script src="/web/editor-actions.js"></script>
+<script src="/web/hunks.js"></script>
+<script src="/web/file-hunks.js"></script>
+<script src="/web/editor.js"></script>
+<script src="/web/file-history.js"></script>
+<script src="/web/graph.js"></script>
+<script src="/web/worktree.js"></script>
+<script src="/web/status.js"></script>
+<script src="/web/history.js"></script>
+<script src="/web/stash.js"></script>
+<script src="/web/gitview.js"></script>
+<script src="/web/home-pins.js"></script>
+<script src="/web/app.js"></script>
+</body>
+</html>
